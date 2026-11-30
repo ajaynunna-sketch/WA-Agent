@@ -7,7 +7,7 @@ export const MAX_TRACKED_GROUPS = 15;
 
 export const ContactLabel = z.enum(['client', 'lead', 'vip', 'team', 'family', 'muted', 'other']);
 
-export const ProfileSchema = z.object({
+const ProfileObject = z.object({
   onboarding: z.enum(['pending', 'done']).default('pending'),
   onboardingStep: z.number().int().nonnegative().default(0),
   trial: z.boolean().default(true),
@@ -31,10 +31,30 @@ export const ProfileSchema = z.object({
   }).default({ times: ['08:30', '20:30'], maxLength: 'medium', tone: 'concise and friendly' }),
   staleAfterDays: z.number().positive().default(7),
   rules: z.array(z.object({ id: z.number().int(), text: z.string(), createdAt: z.string() })).default([]),
+  nextRuleId: z.number().int().positive().optional(),
+  nextExampleId: z.number().int().positive().optional(),
   examples: z.array(z.object({
     id: z.number().int(), excerpt: z.string(), label: z.string(), createdAt: z.string(),
   })).default([]),
 });
+
+const maxId = (xs: { id: number }[]): number => xs.reduce((m, x) => Math.max(m, x.id), 0);
+
+export const ProfileSchema = ProfileObject
+  .superRefine((p, ctx) => {
+    for (const k of ['rules', 'examples'] as const) {
+      const seen = new Set<number>();
+      for (const x of p[k]) {
+        if (seen.has(x.id)) ctx.addIssue({ code: 'custom', path: [k], message: `duplicate ${k} id ${x.id}` });
+        seen.add(x.id);
+      }
+    }
+  })
+  .transform((p) => ({
+    ...p,
+    nextRuleId: Math.max(p.nextRuleId ?? 1, maxId(p.rules) + 1),
+    nextExampleId: Math.max(p.nextExampleId ?? 1, maxId(p.examples) + 1),
+  }));
 
 export type Profile = z.infer<typeof ProfileSchema>;
 export type TrackedGroup = Profile['trackedGroups'][number];
@@ -62,21 +82,28 @@ export function saveProfile(path: string, p: Profile): void {
   renameSync(tmp, path);
 }
 
-const nextId = (xs: { id: number }[]): number => xs.reduce((m, x) => Math.max(m, x.id), 0) + 1;
-
 export function addRule(p: Profile, text: string): Profile {
-  return { ...p, rules: [...p.rules, { id: nextId(p.rules), text, createdAt: new Date().toISOString() }] };
+  const id = p.nextRuleId;
+  return { ...p, nextRuleId: id + 1, rules: [...p.rules, { id, text, createdAt: new Date().toISOString() }] };
 }
 
-export function removeRule(p: Profile, id: number): Profile {
-  return { ...p, rules: p.rules.filter((r) => r.id !== id) };
+export function removeRule(p: Profile, id: number): { profile: Profile; removed: boolean } {
+  const rules = p.rules.filter((r) => r.id !== id);
+  return { profile: { ...p, rules }, removed: rules.length !== p.rules.length };
 }
 
 export function addExample(p: Profile, excerpt: string, label: string): Profile {
+  const id = p.nextExampleId;
   return {
     ...p,
-    examples: [...p.examples, { id: nextId(p.examples), excerpt, label, createdAt: new Date().toISOString() }],
+    nextExampleId: id + 1,
+    examples: [...p.examples, { id, excerpt, label, createdAt: new Date().toISOString() }],
   };
+}
+
+export function removeExample(p: Profile, id: number): { profile: Profile; removed: boolean } {
+  const examples = p.examples.filter((e) => e.id !== id);
+  return { profile: { ...p, examples }, removed: examples.length !== p.examples.length };
 }
 
 /** Adds the group, or replaces the entry with the same JID. */
@@ -97,7 +124,7 @@ export function labelFor(p: Profile, jidOrPhone: string): { name: string; label:
     const g = p.trackedGroups.find((x) => x.jid === jidOrPhone);
     return g ? { name: g.name, label: 'client' } : null;
   }
-  const d = digits(jidOrPhone.split('@')[0]!);
+  const d = digits(jidOrPhone.split('@')[0]!.replace(/:\d+$/, ''));
   if (!d) return null;
   const person = p.people.find((x) => digits(x.phone) === d);
   return person ? { name: person.name, label: person.label } : null;

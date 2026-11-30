@@ -1,34 +1,50 @@
 # Per-person profile template. Copy to the deployment volume as /data/profile.yaml.
-onboarding: pending
-trial: true
-paused: false
-onboardingStep: 0
+# Every field is shown; uncomment and edit to override the defaults.
+
+onboarding: pending        # pending | done
+trial: true                # trial digests are prefixed "Trial digest"
+# paused: false            # true stops all processing
+# onboardingStep: 0        # progress through the onboarding conversation
 timezone: Asia/Kolkata
+
 # about: "One or two lines on who the owner is and what the business does."
-about: ""
+
 # people:
 #   - name: "Example Person"
-#     phone: "+00 00000-00000"
-#     label: client        # client | lead | vip | team | family | muted | other
+#     phone: "+00 00000-00000"   # spaces, dashes and + are ignored when matching
+#     label: client              # client | lead | vip | team | family | muted | other
 #     notes: "optional"
-people: []
-# trackedGroups:           # max 15, identified by JID
+
+# trackedGroups:                 # max 15, identified by JID, never by name
 #   - jid: "0000000000@g.us"
 #     name: "Group name"
 #     client: "Client name"
 #     purpose: "What this group is for"
-trackedGroups: []
-definitions:
-  lead: ""
-  urgent: ""
-  ignore: ""
-# muted:
+
+# definitions:                   # plain-language guidance for the classifier
+#   lead: "What counts as a new sales lead"
+#   urgent: "What counts as urgent"
+#   ignore: "What to ignore (promotions, greetings...)"
+
+# muted:                         # JIDs to ignore entirely
 #   - "0000000000@g.us"
-muted: []
+
 digest:
-  times: ["08:30", "20:30"]
-  maxLength: medium        # short | medium | long
-  tone: "concise and friendly"
-staleAfterDays: 7
-rules: []
-examples: []
+  times: ["08:30", "20:30"]      # "HH:mm" in the profile timezone, one digest per entry
+  maxLength: medium              # short | medium | long
+  tone: "concise and friendly"   # free-text style instruction for the digest
+
+# staleAfterDays: 7              # open items older than this are marked stale
+
+# rules:                         # learned rules, managed by chat commands
+#   - id: 1
+#     text: "Ignore promotional broadcasts"
+#     createdAt: "2026-01-01T00:00:00.000Z"
+# nextRuleId: 2                  # monotonic counter, never reused
+
+# examples:                      # labelled message excerpts, managed by chat commands
+#   - id: 1
+#     excerpt: "Can you send the quote by Friday?"
+#     label: request
+#     createdAt: "2026-01-01T00:00:00.000Z"
+# nextExampleId: 2               # monotonic counter, never reused
