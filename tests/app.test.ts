@@ -148,7 +148,7 @@ describe('app', () => {
     s.llm.queueJson({ type: 'pause' });
     s.self('pause', { isHistory: true, id: 'OFF1', ts: Date.now() - 5 * 60_000 }, 'offline');
     await app.idle();
-    expect(s.wa.sent).toEqual(['Paused. Say "resume" to start again.']);
+    expect(s.wa.sent).toEqual(['Paused scheduled digests. I still read new messages and answer you here. Say "resume" to start them again.']);
     expect(getMessage(s.db, 'OFF1')).toBeUndefined();
   });
 

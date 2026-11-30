@@ -51,6 +51,16 @@ describe('scheduler', () => {
     expect(wa.sent).toHaveLength(1);
   });
 
+  it('scheduled digests are skipped while onboarding is pending, and run once it is done', async () => {
+    const { wa, db, set } = setup({ onboarding: 'pending' });
+    await jobs[0]!.fn();
+    expect(wa.sent).toHaveLength(0);
+    expect(lastDigest(db)).toBeUndefined();
+    set({ onboarding: 'done' });
+    await jobs[0]!.fn();
+    expect(wa.sent).toHaveLength(1);
+  });
+
   it('runNow sends chunks to self and records digest', async () => {
     const { s, wa, db, llm } = setup();
     upsertChat(db, { id: '919000000001@s.whatsapp.net', type: 'individual', name: 'Bob' });

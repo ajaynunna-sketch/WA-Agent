@@ -203,7 +203,7 @@ Send these in "Message yourself". You can use your own words. These are examples
 | `digest at 9am and 6pm, short` | Changes digest times and length. |
 | `I replied to Acme` | Closes the open item for that client. |
 | `end trial` | Turns off trial mode (digests start with "Trial digest" until you do). |
-| `pause` / `resume` | Stops or restarts all processing. |
+| `pause` / `resume` | Stops or restarts the scheduled digests. The agent still reads and stores new messages while paused, and still answers you in your self-chat. |
 | `undo` | Reverts the last change (within 24 hours). |
 | `yes` / `no` | Answers a confirmation. A confirmation expires after 10 minutes. |
 | any question, like `has Acme responded on the proposal?` | Answers with a Sources block. |

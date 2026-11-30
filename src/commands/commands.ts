@@ -310,10 +310,10 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       return 'Digest sent.';
     case 'pause':
       commit(deps, { ...p, paused: true });
-      return 'Paused. Say "resume" to start again.';
+      return 'Paused scheduled digests. I still read new messages and answer you here. Say "resume" to start them again.';
     case 'resume':
       commit(deps, { ...p, paused: false });
-      return 'Resumed.';
+      return 'Resumed scheduled digests.';
   }
 }
 

@@ -231,7 +231,7 @@ describe('executeCommand', () => {
 
   it('pause/resume/end_trial/set_digest/show_learned/digest_now', async () => {
     const s = setup({ rules: [{ id: 3, text: 'be nice', createdAt: 'x' }], examples: [{ id: 1, excerpt: 'e', label: 'l', createdAt: 'x' }] });
-    await run(s, { type: 'pause' });
+    expect(await run(s, { type: 'pause' })).toMatch(/scheduled digests.*still read/s);
     expect(s.profile.paused).toBe(true);
     await run(s, { type: 'resume' });
     expect(s.profile.paused).toBe(false);

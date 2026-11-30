@@ -43,7 +43,9 @@ export function startDigestScheduler(deps: {
     for (const time of p.digest.times) {
       const [h, m] = time.split(':').map(Number);
       tasks.push(cron.schedule(`${m} ${h} * * *`, async () => {
-        if (deps.profile().paused) return;
+        const cur = deps.profile();
+        // Paused, or still in the onboarding interview (a digest would interleave with its questions).
+        if (cur.paused || cur.onboarding === 'pending') return;
         try { await serialised(); } catch (e) { log('[digest] scheduled run failed', e); }
       }, { timezone: p.timezone }));
     }

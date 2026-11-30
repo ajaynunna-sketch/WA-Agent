@@ -3,7 +3,7 @@
 
 onboarding: pending        # pending | done
 trial: true                # trial digests are prefixed "Trial digest"
-# paused: false            # true stops all processing
+# paused: false            # true stops scheduled digests only (messages are still read and stored)
 # onboardingStep: 0        # progress through the onboarding conversation
 timezone: Asia/Kolkata
 
