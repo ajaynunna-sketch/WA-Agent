@@ -28,6 +28,12 @@ export class GroupBatcher {
     this.buckets.set(m.chatId, { msgs: [m], timer });
   }
 
+  /** True while the message is held in a not-yet-flushed batch. */
+  has(id: string): boolean {
+    for (const b of this.buckets.values()) if (b.msgs.some((m) => m.id === id)) return true;
+    return false;
+  }
+
   private async run(chatId: string): Promise<void> {
     const b = this.buckets.get(chatId);
     if (!b) return;

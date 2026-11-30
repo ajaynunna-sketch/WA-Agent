@@ -94,10 +94,12 @@ describe('pipeline', () => {
     await vi.advanceTimersByTimeAsync(130_000); // no queued json -> error
     expect(status(db, a.id).s).toBe('pending');
     expect(status(db, b.id).s).toBe('pending');
-    llm.queueJson({ results: [{ messageId: a.id, kind: 'none', summary: '' }] });
-    llm.queueJson({ results: [{ messageId: b.id, kind: 'none', summary: '' }] });
-    expect(await p.retryPending()).toBeGreaterThanOrEqual(2);
+    llm.queueJson({ results: [a, b].map((m) => ({ messageId: m.id, kind: 'none', summary: '' })) });
+    const before = llm.calls.filter((c) => c.kind === 'json').length;
+    expect(await p.retryPending()).toBe(2);
+    expect(llm.calls.filter((c) => c.kind === 'json').length - before).toBe(1); // one call per chat
     expect(status(db, a.id).s).toBe('done');
+    expect(status(db, b.id).s).toBe('done');
   });
 
   it('untracked group without mention is skipped; with mention is classified', async () => {
@@ -190,6 +192,61 @@ describe('pipeline', () => {
     await vi.advanceTimersByTimeAsync(121_000);
     expect(classifyCalls()).toHaveLength(1);
     expect(listItems(db, { status: 'open' })).toHaveLength(1);
+  });
+});
+
+describe('batch window durability', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('batched messages survive a restart: new pipeline on same db retries them', async () => {
+    const { db, p, llm } = setup();
+    await p.handle(ev(fresh({ chatId: GROUP, chatType: 'group', text: 'seed' })));
+    setChatTracking(db, GROUP, true);
+    const ms = [1, 2].map((i) => fresh({ chatId: GROUP, chatType: 'group', text: `please do ${i}` }));
+    for (const m of ms) await p.handle(ev(m));
+    for (const m of ms) expect(status(db, m.id).s).toBe('pending');
+    // original pipeline still holds them: its own retry must skip them
+    expect(await p.retryPending()).toBe(0);
+    expect(llm.calls.filter((c) => c.kind === 'json')).toHaveLength(0);
+    // "restart": discard first pipeline/batcher, never flushing
+    vi.clearAllTimers();
+    const profile = ProfileSchema.parse({ onboarding: 'done' });
+    const p2 = createPipeline({ db, llm, profile: () => profile, cfg: loadConfig({}), now: () => NOW });
+    llm.queueJson({ results: ms.map((m) => ({ messageId: m.id, kind: 'request', summary: 'do it' })) });
+    expect(await p2.retryPending()).toBe(2);
+    expect(listItems(db, { status: 'open' })).toHaveLength(2);
+    for (const m of ms) expect(status(db, m.id).s).toBe('done');
+  });
+
+  it('message deleted during the window is not classified; edited text is used', async () => {
+    const { db, p, llm } = setup();
+    await p.handle(ev(fresh({ chatId: GROUP, chatType: 'group', text: 'seed' })));
+    setChatTracking(db, GROUP, true);
+    const gone = fresh({ chatId: GROUP, chatType: 'group', text: 'delete me please' });
+    const kept = fresh({ chatId: GROUP, chatType: 'group', text: 'original wording' });
+    await p.handle(ev(gone)); await p.handle(ev(kept));
+    await p.handle({ kind: 'delete', id: gone.id });
+    await p.handle({ kind: 'edit', id: kept.id, text: 'edited wording' });
+    llm.queueJson({ results: [{ messageId: kept.id, kind: 'request', summary: 'k' }] });
+    await vi.advanceTimersByTimeAsync(121_000);
+    const calls = llm.calls.filter((c) => c.kind === 'json');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.user).toContain('edited wording');
+    expect(calls[0]!.user).not.toContain('delete me please');
+    expect(listItems(db).map((i) => i.sourceMessageId)).toEqual([kept.id]);
+  });
+
+  it('delete-only window makes no LLM call', async () => {
+    const { db, p, llm } = setup();
+    await p.handle(ev(fresh({ chatId: GROUP, chatType: 'group', text: 'seed' })));
+    setChatTracking(db, GROUP, true);
+    const m = fresh({ chatId: GROUP, chatType: 'group', text: 'oops wrong chat' });
+    await p.handle(ev(m));
+    await p.handle({ kind: 'delete', id: m.id });
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(llm.calls.filter((c) => c.kind === 'json')).toHaveLength(0);
+    expect(listItems(db)).toHaveLength(0);
   });
 });
 

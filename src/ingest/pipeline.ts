@@ -71,16 +71,19 @@ export function createPipeline(deps: PipelineDeps): {
     }
   }
 
-  async function flushGroup(_chatId: string, msgs: NormalizedMessage[]): Promise<void> {
+  async function flushGroup(chatId: string, held: NormalizedMessage[]): Promise<void> {
+    // Re-read: drop deleted messages, use current (possibly edited) text.
+    const msgs = held.map((m) => getMessage(db, m.id)).filter((m): m is NormalizedMessage => m !== undefined);
+    if (msgs.length === 0) return;
     try {
       await classifyBatch({ db, llm, profile: deps.profile() }, msgs, 'classify');
     } catch (err) {
-      log(`batch classification failed for ${_chatId}`, err);
+      log(`batch classification failed for ${chatId}`, err);
       for (const m of msgs) setClassifyStatus(db, m.id, 'pending');
     }
   }
 
-  const batcher = deps.batcher ?? new GroupBatcher(cfg.groupBatchMs, flushGroup, undefined, log);
+  const batcher: GroupBatcher = deps.batcher ?? new GroupBatcher(cfg.groupBatchMs, flushGroup, undefined, log);
 
   async function handleMessage(m: NormalizedMessage): Promise<void> {
     upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName });
@@ -88,7 +91,11 @@ export function createPipeline(deps: PipelineDeps): {
     const r = route(m);
     await embed(m, m.isHistory ? 'backfill' : 'classify');
     if (r === 'skip') { setClassifyStatus(db, m.id, 'skipped'); return; }
-    if (r === 'batch') { batcher.add(m); return; }
+    if (r === 'batch') {
+      setClassifyStatus(db, m.id, 'pending'); // survives a restart; retryPending skips ids still held in the batcher
+      batcher.add(m);
+      return;
+    }
     try {
       await classifyOne(m, r);
     } catch (err) {
@@ -117,14 +124,29 @@ export function createPipeline(deps: PipelineDeps): {
     for (const m of listPendingEmbeddings(db, RETRY_LIMIT)) {
       if (await embed(m, m.isHistory ? 'backfill' : 'classify')) done++;
     }
+    const groups = new Map<string, NormalizedMessage[]>();
     for (const m of listPendingClassification(db, RETRY_LIMIT)) {
+      if (batcher.has(m.id)) continue;
       const r = route(m);
       if (r === 'skip') { setClassifyStatus(db, m.id, 'skipped'); done++; continue; }
+      if (r === 'batch') {
+        const g = groups.get(m.chatId);
+        if (g) g.push(m); else groups.set(m.chatId, [m]);
+        continue;
+      }
       try {
         await classifyOne(m, r === 'own' ? 'own' : 'single');
         done++;
       } catch (err) {
         log(`retry classification failed for ${m.id}`, err);
+      }
+    }
+    for (const [chatId, msgs] of groups) {
+      try {
+        await classifyBatch({ db, llm, profile: deps.profile() }, msgs, 'classify');
+        done += msgs.length;
+      } catch (err) {
+        log(`retry batch classification failed for ${chatId}`, err);
       }
     }
     return done;
