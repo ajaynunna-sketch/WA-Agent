@@ -4,3 +4,4 @@ deployments/*/
 !deployments/_template/
 *.db
 auth/
+dist-proxy

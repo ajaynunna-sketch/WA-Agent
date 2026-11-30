@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "build:proxy": "tsc -p tsconfig.proxy.json",
+    "proxy": "tsx llm-proxy/src/main.ts",
     "test": "vitest run",
     "dev": "tsx src/main.ts"
   },
