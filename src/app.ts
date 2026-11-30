@@ -109,6 +109,8 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   const scheduler = startDigestScheduler({
     db, llm, profile: getProfile, wa: agentWa, isCatchingUp,
     log: (msg, err) => log.error({ err }, msg),
+    // The whole digest (not just its last chunk) is the context for a following correction.
+    onSent: (content) => { lastAgentText = content; },
   });
   const cmdDeps: CommandDeps = {
     db, llm, wa: agentWa, profilePath, getProfile, setProfile,

@@ -12,6 +12,8 @@ export interface DigestScheduler { reschedule(): void; runNow(): Promise<void>; 
 export function startDigestScheduler(deps: {
   db: Db; llm: LlmClient; profile: () => Profile; wa: WaPort; isCatchingUp: () => boolean;
   log?: (msg: string, err: unknown) => void;
+  /** Called with the whole digest (all chunks) after it was sent. */
+  onSent?: (content: string) => void;
 }): DigestScheduler {
   const { db, llm, wa } = deps;
   const log = deps.log ?? ((m, e) => console.error(m, e));
@@ -24,7 +26,9 @@ export function startDigestScheduler(deps: {
     const start = lastDigest(db)?.sentAt ?? now - DAY_MS;
     const chunks = await buildDigest({ db, llm, profile, now }, { start, end: now }, { catchingUp: deps.isCatchingUp() });
     for (const c of chunks) recordSentByAgent(db, await wa.sendToSelf(c));
-    insertDigest(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content: chunks.join('\n') });
+    const content = chunks.join('\n');
+    insertDigest(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content });
+    deps.onSent?.(content);
   }
   const serialised = (): Promise<void> => {
     const p = (running ?? Promise.resolve()).catch(() => undefined).then(run);

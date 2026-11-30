@@ -61,6 +61,22 @@ describe('scheduler', () => {
     expect(wa.sent).toHaveLength(1);
   });
 
+  it('onSent gets the whole multi-part digest, not just the last chunk', async () => {
+    const db = openDb(':memory:');
+    const llm = new FakeLlm();
+    const wa = new FakeWa();
+    const seen: string[] = [];
+    const profile = ProfileSchema.parse({ timezone: 'Asia/Kolkata' });
+    const s = startDigestScheduler({ db, llm, wa, profile: () => profile, isCatchingUp: () => false, onSent: (c) => seen.push(c) });
+    upsertMessage(db, makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' }));
+    llm.queueText(Array.from({ length: 200 }, (_, i) => `• bullet number ${i} with some words`).join('\n'));
+    await s.runNow();
+    expect(wa.sent.length).toBeGreaterThan(1);
+    expect(seen).toEqual([wa.sent.join('\n')]);
+    expect(seen[0]).toContain('bullet number 0 ');
+    expect(seen[0]).toContain('bullet number 199 ');
+  });
+
   it('runNow sends chunks to self and records digest', async () => {
     const { s, wa, db, llm } = setup();
     upsertChat(db, { id: '919000000001@s.whatsapp.net', type: 'individual', name: 'Bob' });

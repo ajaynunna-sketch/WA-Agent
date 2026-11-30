@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { LlmClient, WaPort } from '../types.js';
+import type { Item, ItemKind, LlmClient, WaPort } from '../types.js';
 import type { Db } from './../db/schema.js';
 import {
   ContactLabel, MAX_TRACKED_GROUPS, TrackLimitError, addExample, addRule, removeExample, removeRule, saveProfile,
@@ -8,12 +8,37 @@ import {
 import { buildCommandPrompt } from '../llm/prompts.js';
 import { resolveClient } from '../ask/answer.js';
 import {
-  clearPendingActions, closeItem, deleteUndo, getChat, insertPendingAction, insertUndo, latestPendingAction,
-  latestUndo, listItems, reopenItem, restoreChatTracking, setChatTracking, upsertChat,
+  clearPendingActions, closeItem, deleteUndo, getChat, getMessage, insertPendingAction, insertUndo, lastDigest,
+  latestPendingAction, latestUndo, listItems, reopenItem, restoreChatTracking, setChatTracking, setItemKind, upsertChat,
 } from '../db/repo.js';
 
 export const PENDING_TTL_MS = 10 * 60_000;
 export const UNDO_WINDOW_MS = 24 * 3600_000;
+/** How much of the last agent message the command parser sees. */
+export const PARSER_CONTEXT_MAX = 2000;
+
+/**
+ * At most `max` chars of the last agent message. A long digest keeps its headings and item lines
+ * ("• ...") first, so a correction can still name an item from the start of a multi-part digest.
+ */
+export function parserContext(text: string, max = PARSER_CONTEXT_MAX): string {
+  if (text.length <= max) return text;
+  const lines = text.split('\n');
+  const keep = (l: string): boolean => l.startsWith('•') || /^\*[^*]+\*$/.test(l.trim());
+  const important = lines.filter(keep).join('\n');
+  if (!important) return text.slice(0, max);
+  if (important.length >= max) return important.slice(0, max);
+  // Room left: add the other lines, in order, while they fit.
+  const out: string[] = [];
+  let budget = max - important.length;
+  for (const l of lines) {
+    if (keep(l)) { out.push(l); continue; }
+    if (l.length + 1 > budget) continue;
+    budget -= l.length + 1;
+    out.push(l);
+  }
+  return out.join('\n').slice(0, max);
+}
 
 const Time = z.string();
 const CommandSchema = z.discriminatedUnion('type', [
@@ -51,7 +76,7 @@ export async function parseCommand(llm: LlmClient, text: string, lastAgentMessag
   if (t === 'no' || t === 'cancel') return { type: 'cancel' };
   if (t === 'undo') return { type: 'undo' };
   try {
-    const { system, user } = buildCommandPrompt(text, lastAgentMessage === null ? null : lastAgentMessage.slice(0, 500));
+    const { system, user } = buildCommandPrompt(text, lastAgentMessage === null ? null : parserContext(lastAgentMessage));
     return await llm.json({ system, user, schema: CommandSchema, priority: 'ask', size: 'small' });
   } catch {
     return { type: 'not_a_command' };
@@ -100,7 +125,7 @@ type UndoOp =
   | { k: 'digest'; times: string[]; maxLength: 'short' | 'medium' | 'long' }
   | { k: 'trackedGroup'; jid: string; prev: Profile['trackedGroups'][number] | null }
   | { k: 'trial'; prev: boolean };
-interface UndoPayload { ops?: UndoOp[]; chats?: ChatSnap[]; reopen?: number[]; digest?: boolean }
+interface UndoPayload { ops?: UndoOp[]; chats?: ChatSnap[]; reopen?: number[]; kinds?: { id: number; kind: ItemKind }[]; digest?: boolean }
 
 function applyUndoOp(p: Profile, op: UndoOp): Profile {
   switch (op.k) {
@@ -137,6 +162,52 @@ type PendingOp =
   | { t: 'untrack'; jid: string }
   | { t: 'close'; ids: number[] };
 interface PendingPayload { description: string; op: PendingOp }
+
+const KIND_NAMES: Record<ItemKind, string> = { request: 'a request', lead: 'a lead', expected_reply: 'an expected reply' };
+
+/**
+ * What a correction label means for the matched item: 'close' when it says the item is not
+ * actionable ("not a lead", "spam"), a kind when it names one, else null (leave the item alone).
+ */
+function labelAction(label: string): ItemKind | 'close' | null {
+  const l = label.toLowerCase();
+  if (/\b(not|no|isn'?t|never|ignore|spam|none|nothing|junk|irrelevant)\b/.test(l)) return 'close';
+  if (/\b(lead|enquiry|inquiry|prospect)\b/.test(l)) return 'lead';
+  if (/\b(expected|awaited|reply|answer)\b/.test(l)) return 'expected_reply';
+  if (/\b(request|task|todo|to do|action)\b/.test(l)) return 'request';
+  return null;
+}
+
+const normWords = (t: string): string[] => t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * Open items listed in the last digest that the corrected excerpt refers to: the excerpt and the
+ * item's summary or source message text contain one another (case-insensitive, whole words), or
+ * most of the excerpt's words appear in them.
+ */
+function correctionMatches(db: Db, excerpt: string): Item[] {
+  const digest = lastDigest(db)?.content.toLowerCase();
+  if (!digest) return [];
+  const listed = listItems(db, { status: 'open' }).filter((i) => i.summary.trim() && digest.includes(i.summary.trim().toLowerCase()));
+  if (listed.length === 0) return [];
+  const ex = normWords(excerpt).join(' ');
+  if (!ex) return [];
+  const contains = (a: string, b: string): boolean => b.length >= 8 && ` ${a} `.includes(` ${b} `);
+  const texts = (i: Item): string[] => {
+    const m = getMessage(db, i.sourceMessageId);
+    return [i.summary, m?.text ?? m?.mediaCaption ?? ''].map((t) => normWords(t).join(' ')).filter(Boolean);
+  };
+  const strong = listed.filter((i) => texts(i).some((t) => contains(t, ex) || contains(ex, t)));
+  if (strong.length) return strong;
+  const exWords = new Set(normWords(excerpt).filter((w) => w.length >= 3));
+  if (exWords.size === 0) return [];
+  return listed.filter((i) => {
+    const have = new Set(texts(i).flatMap((t) => t.split(' ')));
+    let n = 0;
+    for (const w of exWords) if (have.has(w)) n++;
+    return n / exWords.size >= 0.6;
+  });
+}
 
 function snapChat(db: Db, id: string): ChatSnap {
   const c = getChat(db, id);
@@ -195,10 +266,30 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       const excerpt = clean(cmd.excerpt, 500);
       const label = clean(cmd.label);
       if (!excerpt || !label) return 'I need the text and the correct label to learn from that.';
+      const matches = correctionMatches(db, excerpt);
+      if (matches.length > 1) {
+        const list = matches.slice(0, 5).map((i) => `• ${JSON.stringify(clean(i.summary, 80))}`).join('\n');
+        return `That matches more than one item from the last digest:\n${list}\nWhich one did you mean? Say it again with more of its text.`;
+      }
       const withEx = addExample(p, excerpt, label);
-      logUndo({ ops: [{ k: 'removeExample', id: withEx.examples[withEx.examples.length - 1]!.id }] });
+      const undo: UndoPayload = { ops: [{ k: 'removeExample', id: withEx.examples[withEx.examples.length - 1]!.id }] };
+      let fixed = '';
+      const target = matches[0];
+      if (target) {
+        const kind = labelAction(label);
+        if (kind === 'close') {
+          closeItem(db, target.id, 'command', now);
+          undo.reopen = [target.id];
+          fixed = ` and closed "${clean(target.summary, 80)}"`;
+        } else if (kind !== null && kind !== target.kind) {
+          setItemKind(db, target.id, kind);
+          undo.kinds = [{ id: target.id, kind: target.kind }];
+          fixed = ` and marked "${clean(target.summary, 80)}" as ${KIND_NAMES[kind]}`;
+        }
+      }
+      logUndo(undo);
       commit(deps, withEx);
-      return DONE(`learned that "${clean(excerpt, 80)}" is ${label}`);
+      return DONE(`learned that "${clean(excerpt, 80)}" is ${label}${fixed}`);
     }
     case 'add_rule': {
       const text = clean(cmd.text, 300);
@@ -325,7 +416,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
 
     case 'digest_now':
       await deps.runDigestNow();
-      return 'Digest sent.';
+      return ''; // the digest itself is the reply (and stays the last agent message for corrections)
     case 'pause':
       commit(deps, { ...p, paused: true });
       return 'Paused scheduled digests. I still read new messages and answer you here. Say "resume" to start them again.';
@@ -399,6 +490,7 @@ function undo(deps: CommandDeps, now: number): string {
     else restoreChatTracking(db, c.id, c);
   }
   for (const id of u.reopen ?? []) reopenItem(db, id);
+  for (const k of u.kinds ?? []) setItemKind(db, k.id, k.kind);
   if (u.digest) deps.onDigestSettingsChanged();
   deleteUndo(db, entry.id);
   return 'Undone.';

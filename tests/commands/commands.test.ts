@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, saveProfile, type Profile } from '../../src/profile/profile.js';
-import { getChat, insertItem, listItems, upsertChat } from '../../src/db/repo.js';
+import { getChat, insertDigest, insertItem, listItems, upsertChat, upsertMessage } from '../../src/db/repo.js';
+import { makeMsg } from '../fakes.js';
 import { parseCommand, executeCommand, type Command } from '../../src/commands/commands.js';
 import { FakeLlm, FakeWa } from '../fakes.js';
 
@@ -127,11 +128,12 @@ describe('executeCommand', () => {
     expect(await run(s, { type: 'list_groups' })).toBe("I couldn't load your groups right now. Try again in a minute.");
   });
 
-  it('parseCommand truncates lastAgentMessage to 500 chars', async () => {
+  it('parseCommand truncates lastAgentMessage to 2000 chars', async () => {
     const llm = new FakeLlm();
     llm.queueJson({ type: 'not_a_command' });
-    await parseCommand(llm, 'x', 'a'.repeat(900));
-    expect(llm.calls[0]!.user).not.toContain('a'.repeat(501));
+    await parseCommand(llm, 'x', 'a'.repeat(3000));
+    expect(llm.calls[0]!.user).toContain('a'.repeat(2000));
+    expect(llm.calls[0]!.user).not.toContain('a'.repeat(2001));
   });
 
   it('undo ignores entries older than 24h', async () => {
@@ -281,5 +283,104 @@ describe('executeCommand', () => {
     llm.queueJson({ type: 'forget_example', id: 3 });
     expect(await parseCommand(llm, 'forget example E3', null)).toEqual({ type: 'forget_example', id: 3 });
     expect(llm.calls[0]!.system).toContain('"forget_example"');
+  });
+
+  it('digest_now sends no extra reply (the digest itself is the answer)', async () => {
+    const s = setup();
+    expect(await run(s, { type: 'digest_now' })).toBe('');
+    expect(s.deps.runDigestNow).toHaveBeenCalled();
+  });
+});
+
+describe('corrections fix the item', () => {
+  const RC = '919000000001@s.whatsapp.net';
+  const OTHER = '919000000002@s.whatsapp.net';
+  function withDigest(items: { chat: string; kind: 'lead' | 'request' | 'expected_reply'; summary: string; text: string }[], digestLines?: string[]) {
+    const s = setup();
+    const ids = items.map((it) => {
+      const m = makeMsg({ chatId: it.chat, senderJid: it.chat, text: it.text, ts: NOW - 3_600_000 });
+      upsertMessage(s.db, m);
+      return insertItem(s.db, { chatId: it.chat, sourceMessageId: m.id, kind: it.kind, summary: it.summary, openedAt: m.ts });
+    });
+    const lines = digestLines ?? items.map((it) => `• Random Co: ${it.summary} — 1h ago`);
+    insertDigest(s.db, { sentAt: NOW - 60_000, periodStart: NOW - 86_400_000, periodEnd: NOW - 60_000, trial: true, content: `🧪 Trial digest\n\n*New leads*\n${lines.join('\n')}` });
+    return { s, ids };
+  }
+  const item = (s: ReturnType<typeof setup>, id: number) => listItems(s.db).find((i) => i.id === id)!;
+
+  it('"not a lead" closes the one matching digest item (closed_by command); undo reopens it and forgets the example', async () => {
+    const { s, ids } = withDigest([
+      { chat: RC, kind: 'lead', summary: 'Enquiry for SEO services', text: 'hi do you do seo?' },
+      { chat: OTHER, kind: 'lead', summary: 'Wants a new logo', text: 'need a logo' },
+    ]);
+    const r = await run(s, { type: 'correction', excerpt: 'enquiry for seo services', label: 'not a lead' });
+    expect(r).toMatch(/^Done: learned that .* and closed "Enquiry for SEO services"/);
+    expect(item(s, ids[0]!)).toMatchObject({ status: 'closed', closedBy: 'command' });
+    expect(item(s, ids[1]!).status).toBe('open');
+    expect(s.profile.examples).toHaveLength(1);
+    expect(await run(s, { type: 'undo' }, NOW + 1)).toBe('Undone.');
+    expect(item(s, ids[0]!)).toMatchObject({ status: 'open', closedBy: null });
+    expect(s.profile.examples).toHaveLength(0);
+  });
+
+  it('matches on the source message text too', async () => {
+    const { s, ids } = withDigest([{ chat: RC, kind: 'lead', summary: 'New enquiry', text: 'Is the Diwali sale still on?' }]);
+    await run(s, { type: 'correction', excerpt: 'Is the Diwali sale still on?', label: 'spam' });
+    expect(item(s, ids[0]!).status).toBe('closed');
+  });
+
+  it('a label naming another kind relabels the item; undo restores the kind', async () => {
+    const { s, ids } = withDigest([{ chat: RC, kind: 'lead', summary: 'Asked for the invoice copy', text: 'send invoice copy pls' }]);
+    const r = await run(s, { type: 'correction', excerpt: 'Asked for the invoice copy', label: 'request' });
+    expect(r).toMatch(/marked "Asked for the invoice copy" as a request/);
+    expect(item(s, ids[0]!)).toMatchObject({ status: 'open', kind: 'request' });
+    await run(s, { type: 'undo' }, NOW + 1);
+    expect(item(s, ids[0]!).kind).toBe('lead');
+  });
+
+  it('several matching items: asks which and changes nothing', async () => {
+    const { s, ids } = withDigest([
+      { chat: RC, kind: 'lead', summary: 'Quote for website redesign', text: 'quote?' },
+      { chat: OTHER, kind: 'lead', summary: 'Quote for website hosting', text: 'quote?' },
+    ]);
+    const r = await run(s, { type: 'correction', excerpt: 'quote for website', label: 'not a lead' });
+    expect(r).toMatch(/more than one/i);
+    expect(r).toContain('Quote for website redesign');
+    expect(r).toContain('Quote for website hosting');
+    expect(ids.map((id) => item(s, id).status)).toEqual(['open', 'open']);
+    expect(s.profile.examples).toHaveLength(0);
+  });
+
+  it('a label that is neither negative nor a kind (e.g. "urgent") leaves the item alone', async () => {
+    const { s, ids } = withDigest([{ chat: RC, kind: 'request', summary: 'Server is down', text: 'server down!!' }]);
+    await run(s, { type: 'correction', excerpt: 'Server is down', label: 'urgent' });
+    expect(item(s, ids[0]!)).toMatchObject({ status: 'open', kind: 'request' });
+    expect(s.profile.examples).toHaveLength(1);
+  });
+
+  it('items not in the last digest, or no match, only learn the example', async () => {
+    const { s, ids } = withDigest([{ chat: RC, kind: 'lead', summary: 'Enquiry for SEO services', text: 'seo?' }], ['• something unrelated']);
+    expect(await run(s, { type: 'correction', excerpt: 'Enquiry for SEO services', label: 'not a lead' })).toMatch(/^Done: learned that "Enquiry for SEO services" is not a lead\. Reply/);
+    expect(item(s, ids[0]!).status).toBe('open');
+    expect(s.profile.examples).toHaveLength(1);
+  });
+});
+
+describe('parser context', () => {
+  it('passes up to 2000 chars of the last agent message, keeping item lines of a long digest', async () => {
+    const llm = new FakeLlm();
+    llm.queueJson({ type: 'not_a_command' });
+    const filler = Array.from({ length: 80 }, (_, i) => `some long chatter summary paragraph number ${i}`).join('\n');
+    const digest = `🧪 Trial digest\n\n*Waiting on you*\n• Acme: send the keyword report — 2h ago\n\n${filler}\n\n*Gone stale*\n• Zed: old thing — 9d ago`;
+    expect(digest.length).toBeGreaterThan(2000);
+    await parseCommand(llm, "that's not a lead", digest);
+    const user = llm.calls[0]!.user;
+    expect(user).toContain('• Acme: send the keyword report');
+    expect(user).toContain('• Zed: old thing');
+    const ctx = JSON.parse(user.split('\n')[0]!.replace(/^Last assistant message: /, '')) as string;
+    expect(ctx.length).toBeLessThanOrEqual(2000);
+    llm.queueJson({ type: 'not_a_command' });
+    await parseCommand(llm, 'x', 'short message');
+    expect(llm.calls[1]!.user).toContain('"short message"');
   });
 });

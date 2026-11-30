@@ -99,7 +99,7 @@ describe('app', () => {
     const digest = s.wa.sent.slice(before).join('\n');
     expect(digest).toContain('🧪 Trial digest');
     expect(digest).toContain('⏳ Still catching up on history.');
-    expect(s.wa.sent.at(-1)).toBe('Digest sent.');
+    expect(s.wa.sent.at(-1)).toContain('Asha asked for the keyword report.'); // the digest is the reply
 
     // a question
     s.llm.queueJson({ type: 'not_a_command' });
@@ -111,9 +111,10 @@ describe('app', () => {
     expect(s.wa.sent.at(-1)).toContain('You owe Asha the keyword report [1].');
     expect(s.wa.sent.at(-1)).toContain('Sources:');
 
-    // the command parser saw the digest reply as the last agent message
+    // the command parser saw the whole digest as the last agent message
     const cmdCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
-    expect(cmdCalls[0]!.user).toContain('Digest sent.');
+    expect(cmdCalls[0]!.user).toContain('Trial digest');
+    expect(cmdCalls[0]!.user).toContain('Asha asked for the keyword report.');
 
     // every send went through sendToSelf; there is no other way to send
     expect(s.wa.sent.length).toBeGreaterThan(0);

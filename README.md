@@ -196,7 +196,7 @@ Send these in "Message yourself". You can use your own words. These are examples
 | `stop tracking 3` | Stops tracking group 3. |
 | `mute 5` / `unmute 5` | Silences or restores a group, phone number or name. |
 | `tag +91 98765 43210 Ravi as client` | Labels a contact: client, lead, vip, team, family, muted, other. |
-| `that's not a lead` | Corrects the last digest. The assistant learns from it. |
+| `that's not a lead` | Corrects the last digest. The assistant learns from it, and closes (or relabels) the matching item from that digest. If several items match, it asks which one. |
 | `always treat invoices as requests` | Adds a standing rule. |
 | `show what you've learned` | Lists your rules (`#4 …`) and learned examples (`E3 "…" → not a lead`). |
 | `forget rule 4` | Removes rule #4 (asks for "yes" first). |

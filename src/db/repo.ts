@@ -346,6 +346,10 @@ export const insertUndo = (db: Db, at: number, payload: unknown): number => inse
 export const latestUndo = <T>(db: Db, since?: number): JsonRow<T> | undefined => latestJsonRow<T>(db, 'undo_log', since);
 export function deleteUndo(db: Db, id: number): void { db.prepare('DELETE FROM undo_log WHERE id = ?').run(id); }
 
+export function setItemKind(db: Db, id: number, kind: ItemKind): void {
+  db.prepare('UPDATE items SET kind = ? WHERE id = ?').run(kind, id);
+}
+
 export function reopenItem(db: Db, id: number): void {
   db.prepare(`UPDATE items SET status = 'open', closed_by = NULL, closed_at = NULL WHERE id = ?`).run(id);
 }
