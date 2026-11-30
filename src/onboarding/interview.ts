@@ -2,7 +2,8 @@ import { z } from 'zod';
 import type { LlmClient, WaPort } from '../types.js';
 import type { Db } from '../db/schema.js';
 import { MAX_TRACKED_GROUPS, TrackLimitError, saveProfile, trackGroup, type Profile } from '../profile/profile.js';
-import { recordSentByAgent, setChatTracking, upsertChat } from '../db/repo.js';
+import { getChat, recordSentByAgent, setChatTracking, upsertChat } from '../db/repo.js';
+import { resolveClient as resolveChats } from '../ask/answer.js';
 import { buildOnboardingPrompt, type OnboardingKind } from '../llm/prompts.js';
 import { LlmFormatError } from '../llm/client.js';
 
@@ -126,6 +127,32 @@ export function createInterview(deps: InterviewDeps): {
     }
   }
 
+  /** Resolves a name / phone / JID the owner wants muted to one chat JID (like the mute command), or null. */
+  async function resolveMute(raw: string, p: Profile): Promise<string | null> {
+    const t = raw.trim();
+    if (!t) return null;
+    if (t.endsWith('@g.us') || t.endsWith('@s.whatsapp.net')) return t;
+    const d = t.replace(/\D/g, '');
+    if (/^[+\d][\d\s\-()+]*$/.test(t) && d.length >= 7) return `${d}@s.whatsapp.net`;
+    const lower = t.toLowerCase();
+    const groups = ((await loadGroups()) ?? []).filter((g) => clean(g.name, NAME_MAX).toLowerCase() === lower);
+    if (groups.length === 1) return groups[0]!.id;
+    if (groups.length > 1) return null;
+    const r = resolveChats(db, p, t);
+    const ids = r.ids.filter((i) => i.endsWith('@g.us') || i.endsWith('@s.whatsapp.net'));
+    return ids.length === 1 && !('ambiguous' in r) ? ids[0]! : null;
+  }
+
+  /** A readable name for a muted JID (group subject, saved person, chat name, else the number). */
+  function chatName(jid: string, p: Profile): string {
+    const g = groupCache?.find((x) => x.id === jid);
+    if (g) return clean(g.name, NAME_MAX);
+    const d = jid.split('@')[0]!;
+    const person = p.people.find((x) => x.phone && x.phone.replace(/\D/g, '') === d);
+    if (person) return person.name;
+    return getChat(db, jid)?.name ?? d;
+  }
+
   async function questionText(step: number): Promise<string | null> {
     const n = `(${step + 1}/${QUESTIONS.length}) `;
     if (step !== GROUP_STEP) return n + QUESTIONS[step]!;
@@ -146,6 +173,8 @@ export function createInterview(deps: InterviewDeps): {
       `Lead: ${p.definitions.lead || 'not set'}`,
       `Urgent: ${p.definitions.urgent || 'not set'}`,
       `Digests: ${p.digest.times.join(', ')} (${p.digest.maxLength})`,
+      `Muted: ${p.muted.length ? p.muted.map((j) => chatName(j, p)).join(', ') : 'none'}`,
+      `Ignore: ${p.definitions.ignore || 'not set'}`,
       p.trackedGroups.length
         ? `Tracked groups:\n${p.trackedGroups.map((g) => `- ${g.name} (${g.client}${g.purpose ? `, ${g.purpose}` : ''})`).join('\n')}`
         : 'Tracked groups: none',
@@ -187,8 +216,22 @@ export function createInterview(deps: InterviewDeps): {
       case 'urgent': return { profile: { ...p, definitions: { ...p.definitions, urgent: text((await call(Schemas.urgent)).definition) } } };
       case 'ignore': {
         const r = await call(Schemas.ignore);
-        const muted = [...new Set([...p.muted, ...r.muted.map(name).filter(Boolean)])];
-        return { profile: { ...p, muted, definitions: { ...p.definitions, ignore: text(r.ignore) } } };
+        // Mutes are matched by chat JID everywhere, so names must be resolved here.
+        const jids: string[] = [];
+        const unresolved: string[] = [];
+        for (const n of r.muted.slice(0, 50).map(name).filter(Boolean)) {
+          const jid = await resolveMute(n, p);
+          if (jid) jids.push(jid); else unresolved.push(n);
+        }
+        const muted = [...new Set([...p.muted, ...jids])];
+        const extra = unresolved.length ? `Also ignore: ${unresolved.join(', ')}.` : '';
+        const ignore = text([text(r.ignore), extra].filter(Boolean).join(' '));
+        return {
+          profile: { ...p, muted, definitions: { ...p.definitions, ignore } },
+          note: unresolved.length
+            ? `I couldn't find chats called ${unresolved.join(', ')} to mute, so I'll treat them as things to ignore. You can mute later with "mute <name or number>".`
+            : undefined,
+        };
       }
       case 'questions': {
         const q = text((await call(Schemas.questions)).questions);

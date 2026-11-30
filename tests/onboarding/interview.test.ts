@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, loadProfile, saveProfile, type Profile } from '../../src/profile/profile.js';
-import { getChat, isSentByAgent } from '../../src/db/repo.js';
+import { getChat, isSentByAgent, upsertChat } from '../../src/db/repo.js';
 import { createInterview, QUESTIONS } from '../../src/onboarding/interview.js';
 import { LlmFormatError } from '../../src/llm/client.js';
 import { FakeLlm, FakeWa } from '../fakes.js';
@@ -129,6 +129,29 @@ describe('interview', () => {
     expect(f.wa.sent[0]).toBe("I couldn't load your groups — you can do this later with 'list my groups'.");
     expect(f.wa.sent.at(-1)).toBe(DONE);
     expect(f.profile.onboarding).toBe('done');
+  });
+
+  it('ignore step resolves muted names to chat JIDs; unresolved names go to the ignore definition and the summary', async () => {
+    const s = setup({ onboardingStep: 5, people: [{ name: 'Sharma Traders', phone: '+919876543210', label: 'client' }] });
+    s.wa.groups = [{ id: 'g1@g.us', name: 'Family Fun' }, { id: 'g2@g.us', name: 'Work' }];
+    upsertChat(s.db, { id: '917777777777@s.whatsapp.net', type: 'individual', name: 'Spam Co' });
+    await s.iv.start();
+    s.llm.queueJson({
+      ignore: 'promotions',
+      muted: ['family fun', 'Sharma Traders', 'Spam Co', '+91 90000 00001', 'g2@g.us', 'Nonexistent Club'],
+    });
+    await s.iv.onAnswer('mute family fun, sharma, spam co, +91 90000 00001, nonexistent club');
+    expect(s.profile.muted).toEqual([
+      'g1@g.us', '919876543210@s.whatsapp.net', '917777777777@s.whatsapp.net', '919000000001@s.whatsapp.net', 'g2@g.us',
+    ]);
+    expect(s.profile.definitions.ignore).toContain('promotions');
+    expect(s.profile.definitions.ignore).toContain('Nonexistent Club');
+    expect(s.wa.sent.some((m) => m.includes('Nonexistent Club') && /couldn't find/i.test(m))).toBe(true);
+    // finish: skip the remaining steps and check the summary
+    for (let i = 0; i < 3; i++) await s.iv.onAnswer('skip');
+    const summary = s.wa.sent.at(-2)!;
+    expect(summary).toContain('Muted: Family Fun, Sharma Traders, Spam Co, 919000000001, Work');
+    expect(summary).toContain('Nonexistent Club');
   });
 
   it('finishing sets onboarding done and sends summary', async () => {
