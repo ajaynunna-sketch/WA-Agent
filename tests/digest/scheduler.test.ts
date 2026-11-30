@@ -1,0 +1,71 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const jobs: { expr: string; fn: () => unknown; opts: any; stopped: boolean }[] = [];
+vi.mock('node-cron', () => ({
+  default: {
+    schedule: (expr: string, fn: () => unknown, opts: any) => {
+      const j = { expr, fn, opts, stopped: false };
+      jobs.push(j);
+      return { stop: () => { j.stopped = true; }, destroy: () => { j.stopped = true; } };
+    },
+  },
+}));
+
+import { openDb } from '../../src/db/schema.js';
+import { ProfileSchema } from '../../src/profile/profile.js';
+import { isSentByAgent, lastDigest, upsertMessage, upsertChat } from '../../src/db/repo.js';
+import { startDigestScheduler } from '../../src/digest/scheduler.js';
+import { FakeLlm, FakeWa, makeMsg } from '../fakes.js';
+
+function setup(over: Record<string, unknown> = {}) {
+  const db = openDb(':memory:');
+  const llm = new FakeLlm();
+  const wa = new FakeWa();
+  let profile = ProfileSchema.parse({ timezone: 'Asia/Kolkata', ...over });
+  const s = startDigestScheduler({ db, llm, wa, profile: () => profile, isCatchingUp: () => false });
+  return { db, llm, wa, s, set: (p: Record<string, unknown>) => { profile = ProfileSchema.parse({ timezone: 'Asia/Kolkata', ...p }); } };
+}
+
+beforeEach(() => { jobs.length = 0; });
+
+describe('scheduler', () => {
+  it('one cron job per time in profile timezone; reschedule replaces them', () => {
+    const { s, set } = setup({ digest: { times: ['08:30', '20:45'] } });
+    expect(jobs.map((j) => j.expr)).toEqual(['30 8 * * *', '45 20 * * *']);
+    expect(jobs[0]!.opts.timezone).toBe('Asia/Kolkata');
+    set({ digest: { times: ['07:00'] } });
+    s.reschedule();
+    expect(jobs.slice(0, 2).every((j) => j.stopped)).toBe(true);
+    expect(jobs).toHaveLength(3);
+    expect(jobs[2]!.expr).toBe('0 7 * * *');
+    s.stop();
+    expect(jobs[2]!.stopped).toBe(true);
+  });
+
+  it('paused profile sends nothing on scheduled run, but runNow sends', async () => {
+    const { s, wa, db } = setup({ paused: true });
+    await jobs[0]!.fn();
+    expect(wa.sent).toHaveLength(0);
+    expect(lastDigest(db)).toBeUndefined();
+    await s.runNow();
+    expect(wa.sent).toHaveLength(1);
+  });
+
+  it('runNow sends chunks to self and records digest', async () => {
+    const { s, wa, db, llm } = setup();
+    upsertChat(db, { id: '919000000001@s.whatsapp.net', type: 'individual', name: 'Bob' });
+    upsertMessage(db, makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' }));
+    llm.queueText('• Bob said hi');
+    await s.runNow();
+    expect(wa.sent.length).toBeGreaterThanOrEqual(1);
+    expect(wa.sent.join('\n')).toContain('Bob said hi');
+    expect(isSentByAgent(db, 'sent-1')).toBe(true);
+    const d = lastDigest(db)!;
+    expect(d.trial).toBe(true);
+    expect(d.content).toContain('Bob said hi');
+    expect(d.periodEnd - d.periodStart).toBeGreaterThan(23 * 3_600_000);
+    // next period starts at last digest
+    await s.runNow();
+    expect(lastDigest(db)!.periodStart).toBe(d.sentAt);
+  });
+});

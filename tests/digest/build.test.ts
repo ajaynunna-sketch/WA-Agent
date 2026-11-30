@@ -1,0 +1,139 @@
+import { describe, it, expect } from 'vitest';
+import { openDb } from '../../src/db/schema.js';
+import { ProfileSchema } from '../../src/profile/profile.js';
+import { upsertMessage, upsertChat, setChatTracking, insertItem, markItemStale } from '../../src/db/repo.js';
+import { buildDigest, splitForWhatsApp } from '../../src/digest/build.js';
+import { FakeLlm, makeMsg } from '../fakes.js';
+import type { NormalizedMessage } from '../../src/types.js';
+
+const H = 3_600_000;
+const DAY = 24 * H;
+const NOW = Date.UTC(2026, 11, 3, 10, 12); // 15:42 IST
+const G = '1201@g.us';
+const DM = '919812345678@s.whatsapp.net';
+const OTHER = '919000000001@s.whatsapp.net';
+
+function setup(over: Record<string, unknown> = {}) {
+  const db = openDb(':memory:');
+  const llm = new FakeLlm();
+  const profile = ProfileSchema.parse({
+    timezone: 'Asia/Kolkata', trial: false,
+    people: [{ name: 'Mr Sharma', phone: '+91 98123 45678', label: 'client' }],
+    trackedGroups: [{ jid: G, name: 'Sharma SEO', client: 'Sharma', purpose: 'SEO' }],
+    ...over,
+  });
+  upsertChat(db, { id: G, type: 'group', name: 'Sharma SEO' });
+  setChatTracking(db, G, true, 'Sharma', 'SEO');
+  upsertChat(db, { id: DM, type: 'individual', name: 'Mr Sharma' });
+  upsertChat(db, { id: OTHER, type: 'individual', name: 'Random Co' });
+  return { db, llm, profile };
+}
+function msg(db: ReturnType<typeof openDb>, p: Partial<NormalizedMessage>) {
+  const m = makeMsg(p);
+  upsertMessage(db, m);
+  return m;
+}
+const period = { start: NOW - DAY, end: NOW };
+
+describe('buildDigest', () => {
+  it('sections in order with waiting-on-you oldest first', async () => {
+    const { db, llm, profile } = setup();
+    const a = msg(db, { chatId: G, chatType: 'group', ts: NOW - 2 * DAY });
+    const b = msg(db, { chatId: DM, ts: NOW - 5 * H });
+    const l = msg(db, { chatId: OTHER, senderJid: OTHER, ts: NOW - 3 * H });
+    const e = msg(db, { chatId: OTHER, senderJid: OTHER, ts: NOW - 2 * H });
+    const s = msg(db, { chatId: OTHER, senderJid: OTHER, ts: NOW - 6 * DAY });
+    insertItem(db, { chatId: DM, sourceMessageId: b.id, kind: 'request', summary: 'wants invoice', openedAt: b.ts });
+    insertItem(db, { chatId: G, sourceMessageId: a.id, kind: 'request', summary: 'asked for keyword report', openedAt: a.ts });
+    insertItem(db, { chatId: OTHER, sourceMessageId: l.id, kind: 'lead', summary: 'enquiry for SEO', openedAt: l.ts });
+    insertItem(db, { chatId: OTHER, sourceMessageId: e.id, kind: 'expected_reply', summary: 'quote reply', openedAt: e.ts });
+    const sid = insertItem(db, { chatId: OTHER, sourceMessageId: s.id, kind: 'request', summary: 'old thing', openedAt: s.ts });
+    markItemStale(db, sid, NOW - H);
+    msg(db, { chatId: OTHER, senderJid: OTHER, text: 'random chatter', ts: NOW - H });
+    llm.queueText('• something else');
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
+    const idx = ['*Waiting on you*', '*New leads*', '*Replies you were expecting*', '*Everything else*', '*Gone stale*'].map((h) => out.indexOf(h));
+    expect(idx.every((i) => i >= 0)).toBe(true);
+    expect([...idx].sort((x, y) => x - y)).toEqual(idx);
+    expect(out.indexOf('asked for keyword report')).toBeLessThan(out.indexOf('wants invoice'));
+    expect(out).toContain('• Sharma · SEO group: asked for keyword report — 2d ago');
+    expect(out).toContain('• Mr Sharma: wants invoice — 5h ago');
+    expect(llm.calls[0]!.priority).toBe('digest');
+    expect(llm.calls[0]!.user).not.toContain('enquiry'); // listed items' sources excluded (the lead msg text is "hello")
+  });
+
+  it('trial header present when trial is on', async () => {
+    const { db, llm, profile } = setup({ trial: true });
+    const m = msg(db, { chatId: DM, ts: NOW - H });
+    insertItem(db, { chatId: DM, sourceMessageId: m.id, kind: 'request', summary: 'x', openedAt: m.ts });
+    const out = await buildDigest({ db, llm, profile, now: NOW }, period, { catchingUp: true });
+    const lines = out.join('\n').split('\n');
+    expect(lines[0]).toBe('🧪 Trial digest — reply with corrections anytime.');
+    expect(lines[1]).toBe('⏳ Still catching up on history.');
+  });
+
+  it('group items show client and purpose', async () => {
+    const { db, llm, profile } = setup();
+    const m = msg(db, { chatId: G, chatType: 'group', ts: NOW - 30_000 });
+    insertItem(db, { chatId: G, sourceMessageId: m.id, kind: 'request', summary: 'ping', openedAt: m.ts });
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
+    expect(out).toContain('• Sharma · SEO group: ping — just now');
+  });
+
+  it('media from tracked chat listed with open-chat pointer', async () => {
+    const { db, llm, profile } = setup();
+    msg(db, { chatId: G, chatType: 'group', text: null, mediaType: 'document', ts: NOW - H });
+    msg(db, { chatId: DM, text: null, mediaType: 'image', ts: NOW - 2 * H });
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
+    expect(llm.calls).toHaveLength(0);
+    expect(out).toContain('*Everything else*');
+    expect(out).toMatch(/• Sharma · SEO group sent a document at \d\d:\d\d — open chat$/m);
+    expect(out).toMatch(/• Mr Sharma sent an image at \d\d:\d\d — open chat https:\/\/wa\.me\/919812345678/);
+    expect(out).not.toMatch(/SEO group sent a document at \d\d:\d\d — open chat https/);
+  });
+
+  it('nothing new, and LLM failure fallback, muted/self excluded', async () => {
+    const { db, llm, profile } = setup({ muted: [OTHER] });
+    msg(db, { chatId: OTHER, senderJid: OTHER, ts: NOW - H });
+    msg(db, { chatId: DM, fromMe: true, ts: NOW - H });
+    const out = await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatch(/^Nothing new since /);
+    expect(llm.calls).toHaveLength(0);
+
+    msg(db, { chatId: DM, text: 'hi there', ts: NOW - H });
+    llm.failNext(new Error('down'));
+    const out2 = (await buildDigest({ db, llm, profile }, period)).join('\n');
+    expect(out2).toContain('(Summary unavailable right now.)');
+  });
+
+  it('non-client open requests feed Everything else', async () => {
+    const { db, llm, profile } = setup();
+    const m = msg(db, { chatId: OTHER, senderJid: OTHER, text: 'please call me', ts: NOW - 3 * DAY });
+    insertItem(db, { chatId: OTHER, sourceMessageId: m.id, kind: 'request', summary: 'call back', openedAt: m.ts });
+    llm.queueText('• Random Co wants a call');
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
+    expect(out).not.toContain('*Waiting on you*');
+    expect(out).toContain('Random Co wants a call');
+    expect(llm.calls[0]!.user).toContain('please call me');
+  });
+});
+
+describe('splitForWhatsApp', () => {
+  it('splits digest into chunks under 3500 chars at line boundaries', () => {
+    const lines = Array.from({ length: 150 }, (_, i) => `• line ${i} ${'x'.repeat(50)}`);
+    const text = lines.slice(0, 75).join('\n') + '\n\n' + lines.slice(75).join('\n');
+    expect(text.length).toBeGreaterThan(8000);
+    const chunks = splitForWhatsApp(text);
+    expect(chunks.length).toBeGreaterThan(2);
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(3500);
+    const all = new Set(lines);
+    for (const c of chunks) for (const l of c.split('\n')) if (l) expect(all.has(l)).toBe(true);
+    expect(chunks.join('\n').match(/• line \d+/g)).toHaveLength(150);
+  });
+  it('hard-splits only lines longer than max', () => {
+    const chunks = splitForWhatsApp('a'.repeat(25) + '\nshort', 10);
+    expect(chunks.every((c) => c.length <= 10)).toBe(true);
+    expect(chunks.join('')).toContain('short');
+  });
+});

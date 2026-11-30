@@ -1,0 +1,144 @@
+import type { Db } from '../db/schema.js';
+import type { Item, LlmClient, NormalizedMessage } from '../types.js';
+import type { Profile } from '../profile/profile.js';
+import { labelFor } from '../profile/profile.js';
+import { getChat, getMessage, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { expireStale } from '../items/classify.js';
+import { formatWhen, pointerParts } from '../ask/answer.js';
+import { buildDigestPrompt } from '../llm/prompts.js';
+
+const MAX_LLM_MESSAGES = 200;
+const BULLETS = { short: 5, medium: 10, long: 20 } as const;
+
+export function splitForWhatsApp(text: string, max = 3500): string[] {
+  const out: string[] = [];
+  let cur = '';
+  const push = (piece: string, sep: string): void => {
+    if (cur === '') { cur = piece; return; }
+    if (cur.length + sep.length + piece.length <= max) { cur += sep + piece; return; }
+    out.push(cur);
+    cur = piece;
+  };
+  for (const para of text.split('\n\n')) {
+    if (para.length <= max) { push(para, '\n\n'); continue; }
+    // Paragraph too big: flush, then pack by lines.
+    if (cur) { out.push(cur); cur = ''; }
+    for (const line of para.split('\n')) {
+      if (line.length <= max) { push(line, '\n'); continue; }
+      if (cur) { out.push(cur); cur = ''; }
+      for (let i = 0; i < line.length; i += max) out.push(line.slice(i, i + max));
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+const relAge = (ms: number): string => {
+  const mins = Math.max(0, Math.floor(ms / 60_000));
+  if (mins < 60) return 'just now';
+  const h = Math.floor(mins / 60);
+  return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
+};
+
+const hhmm = (ts: number, tz: string): string =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ts));
+
+export async function buildDigest(
+  deps: { db: Db; llm: LlmClient; profile: Profile; now?: number | (() => number) },
+  period: { start: number; end: number },
+  opts: { catchingUp?: boolean } = {},
+): Promise<string[]> {
+  const { db, llm, profile } = deps;
+  const now = typeof deps.now === 'function' ? deps.now() : deps.now ?? Date.now();
+  expireStale(db, profile, now);
+
+  const chatCache = new Map<string, Chat | undefined>();
+  const chatOf = (id: string): Chat | undefined => {
+    if (!chatCache.has(id)) chatCache.set(id, getChat(db, id));
+    return chatCache.get(id);
+  };
+  const isMuted = (id: string): boolean => profile.muted.includes(id) || labelFor(profile, id)?.label === 'muted';
+  const isPriority = (id: string): boolean => {
+    const l = labelFor(profile, id)?.label;
+    return l === 'client' || l === 'vip' || !!chatOf(id)?.tracked;
+  };
+  const chatLabel = (id: string, fallback?: NormalizedMessage): string => {
+    const c = chatOf(id);
+    const g = profile.trackedGroups.find((x) => x.jid === id);
+    const client = g?.client ?? (c?.tracked ? c.client : null);
+    if (client) return `${client} · ${g?.purpose ?? c?.purpose ?? 'tracked'} group`;
+    const l = labelFor(profile, id);
+    if (l) return l.name;
+    return pointerParts(
+      { id, type: c?.type ?? fallback?.chatType ?? 'individual', name: c?.name ?? fallback?.chatName ?? null }, 0, profile.timezone,
+    ).name;
+  };
+  const itemLine = (i: Item): string => `• ${chatLabel(i.chatId)}: ${i.summary} — ${relAge(now - i.openedAt)}`;
+
+  const inPeriod = (ts: number): boolean => ts >= period.start && ts <= period.end;
+  const live = (items: Item[]): Item[] => items.filter((i) => !isMuted(i.chatId));
+
+  const openRequests = live(listItems(db, { status: 'open', kind: 'request' }));
+  const waiting = openRequests.filter((i) => isPriority(i.chatId));
+  const otherRequests = openRequests.filter((i) => !isPriority(i.chatId));
+  const leads = live(listItems(db, { status: 'open', kind: 'lead', since: period.start })).filter((i) => i.openedAt <= period.end);
+  const expected = live(listItems(db, { status: 'open', kind: 'expected_reply', since: period.start })).filter((i) => i.openedAt <= period.end);
+  const stale = live(listItems(db, { status: 'stale' })).filter((i) => i.closedAt !== null && inPeriod(i.closedAt));
+
+  const listedSources = new Set([...waiting, ...leads, ...expected, ...stale].map((i) => i.sourceMessageId));
+
+  // Period activity, split into media lines (client/tracked chats) and LLM input.
+  const recent = messagesBetween(db, period.start, period.end, MAX_LLM_MESSAGES * 3)
+    .filter((m) => !m.fromMe && !isMuted(m.chatId));
+  const mediaMsgs = recent.filter((m) => m.mediaType && isPriority(m.chatId) && !listedSources.has(m.id));
+  const mediaIds = new Set(mediaMsgs.map((m) => m.id));
+  const flagged = new Map<string, string>(); // messageId -> item summary
+  const extra: NormalizedMessage[] = [];
+  const seen = new Set(recent.map((m) => m.id));
+  for (const i of otherRequests) {
+    flagged.set(i.sourceMessageId, i.summary);
+    const m = getMessage(db, i.sourceMessageId);
+    if (m && !seen.has(m.id)) { extra.push(m); seen.add(m.id); }
+  }
+  const llmMsgs = [...recent, ...extra]
+    .filter((m) => !listedSources.has(m.id) && !mediaIds.has(m.id))
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, MAX_LLM_MESSAGES)
+    .sort((a, b) => a.ts - b.ts);
+
+  const sections: string[] = [];
+  const section = (head: string, lines: string[]): void => { if (lines.length) sections.push([head, ...lines].join('\n')); };
+
+  section('*Waiting on you*', waiting.map(itemLine)); // listItems is ordered oldest first
+  section('*New leads*', leads.map(itemLine));
+  section('*Replies you were expecting*', expected.map(itemLine));
+
+  const elseLines: string[] = [];
+  if (llmMsgs.length) {
+    const lines = llmMsgs.map((m) => JSON.stringify({
+      chat: chatLabel(m.chatId, m), sender: labelFor(profile, m.senderJid)?.name ?? m.senderName ?? 'unknown',
+      time: formatWhen(m.ts, profile.timezone), text: m.text ?? m.mediaCaption ?? '',
+      media: m.mediaType ?? undefined, flaggedRequest: flagged.get(m.id),
+    }));
+    const p = buildDigestPrompt(profile, lines, BULLETS[profile.digest.maxLength]);
+    try {
+      const t = (await llm.text({ ...p, priority: 'digest', size: 'large' })).trim();
+      if (t) elseLines.push(t);
+    } catch {
+      elseLines.push('(Summary unavailable right now.)');
+    }
+  }
+  for (const m of [...mediaMsgs].sort((a, b) => a.ts - b.ts)) {
+    const c = chatOf(m.chatId);
+    const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null }, m.ts, profile.timezone);
+    elseLines.push(`• ${chatLabel(m.chatId, m)} sent ${/^[aeiou]/.test(m.mediaType!) ? 'an' : 'a'} ${m.mediaType} at ${hhmm(m.ts, profile.timezone)} — open chat${link ? ` ${link}` : ''}`);
+  }
+  section('*Everything else*', elseLines);
+  section('*Gone stale*', stale.map(itemLine));
+
+  const head: string[] = [];
+  if (profile.trial) head.push('🧪 Trial digest — reply with corrections anytime.');
+  if (opts.catchingUp) head.push('⏳ Still catching up on history.');
+  const body = sections.length ? sections.join('\n\n') : `Nothing new since ${formatWhen(period.start, profile.timezone)}.`;
+  return splitForWhatsApp([...head, ...(head.length ? [''] : []), body].join('\n'));
+}

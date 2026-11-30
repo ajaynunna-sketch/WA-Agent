@@ -33,7 +33,7 @@ export function chatPointer(chat: { id: string; type: 'individual' | 'group'; na
   return [p.name, p.when, p.link].filter(Boolean).join(' · ');
 }
 
-function pointerParts(chat: { id: string; type: 'individual' | 'group'; name: string | null }, ts: number, timezone: string) {
+export function pointerParts(chat: { id: string; type: 'individual' | 'group'; name: string | null }, ts: number, timezone: string) {
   const d = jidDigits(chat.id);
   return {
     name: chat.name ?? (d || chat.id),

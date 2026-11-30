@@ -302,3 +302,11 @@ export function lastDigest(db: Db): Digest | undefined {
 export function markItemStale(db: Db, id: number, at: number): void {
   db.prepare(`UPDATE items SET status = 'stale', closed_by = 'auto_expire', closed_at = ? WHERE id = ? AND status = 'open'`).run(at, id);
 }
+
+/** Messages with start <= ts <= end, newest first. */
+export function messagesBetween(db: Db, start: number, end: number, limit: number): NormalizedMessage[] {
+  const rows = db
+    .prepare(`${MESSAGE_SELECT} WHERE m.ts >= ? AND m.ts <= ? ORDER BY m.ts DESC, m.rowid DESC LIMIT ?`)
+    .all(start, end, limit) as Row[];
+  return rows.map(toMessage);
+}
