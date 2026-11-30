@@ -64,11 +64,20 @@ describe('normalize', () => {
     const e = normalize(raw, OWN, true);
     expect(e).toMatchObject({ kind: 'message', msg: {
       chatId: '120363000000000001@g.us', chatType: 'group', chatName: null,
-      senderJid: '910000000002:7@s.whatsapp.net'.replace(':7', ''), senderName: 'Ravi',
+      senderJid: '910000000002@s.whatsapp.net', senderName: 'Ravi',
       ts: 1700001100000, text: 'Need the logo files today', isHistory: true } });
   });
   it('group ts as {low,high} object', () => {
     expect(msgOf('group-text').ts).toBe(1700001100000);
+  });
+  it('missing timestamp falls back to now', () => {
+    const raw = fx('text');
+    delete raw.messageTimestamp;
+    const before = Date.now();
+    const m = normalize(raw, OWN, false);
+    if (m.kind !== 'message') throw new Error('x');
+    expect(m.msg.ts).toBeGreaterThanOrEqual(before);
+    expect(m.msg.ts).toBeLessThanOrEqual(Date.now());
   });
   it('fromMe uses ownJid without device suffix', () => {
     expect(msgOf('from-me')).toMatchObject({ fromMe: true, senderJid: '910000000000@s.whatsapp.net' });
@@ -79,8 +88,8 @@ describe('shouldClassify', () => {
   const t = (text: string | null, extra = {}) => shouldClassify(makeMsg({ text, ...extra }));
   it.each([
     ['ok 👍', false], ['🙏🙏', false], ['Thanks!', false], ['thank you.', false], ['Noted', false],
-    ['hi', false], ['   ', false], ['Hmm...', false], ['Can you send the keyword report?', true],
-    ['please call me', true],
+    ['k', false], ['ok thanks', false], ['   ', false], ['Hmm...', false], ['Can you send the keyword report?', true],
+    ['please call me', true], ['SEO?', true], ['GST', true], ['Fee?', true], ['Hi, need quote', true], ['pls call', true],
   ])('%j -> %s', (s, want) => expect(t(s)).toBe(want));
   it('ok 👍 composite and emoji-only are false', () => {
     expect(t('👍')).toBe(false);

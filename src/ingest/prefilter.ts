@@ -13,7 +13,6 @@ export function shouldClassify(m: NormalizedMessage): boolean {
   // Letters/digits only; empty means emoji/punctuation-only.
   const core = lowered.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
   if (core.length === 0) return false;
-  if (raw.length <= 3 || core.length <= 3) return false;
   if (ACKS.has(core)) return false;
   // Every word an ack ("ok thanks")
   if (core.split(' ').every((w) => ACKS.has(w))) return false;
