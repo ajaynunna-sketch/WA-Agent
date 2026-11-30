@@ -280,6 +280,13 @@ export function isSentByAgent(db: Db, id: string): boolean {
   return db.prepare('SELECT 1 FROM sent_by_agent WHERE message_id = ?').get(id) !== undefined;
 }
 
+// ---------- handled self-chat messages ----------
+
+/** Marks a self-chat message as handled. False when it already was (a duplicate delivery). */
+export function claimSelfChatMessage(db: Db, id: string): boolean {
+  return db.prepare('INSERT OR IGNORE INTO handled_self_messages (message_id) VALUES (?)').run(id).changes > 0;
+}
+
 // ---------- digests ----------
 
 export function insertDigest(db: Db, d: Omit<Digest, 'id'>): number {

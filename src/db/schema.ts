@@ -81,6 +81,9 @@ const MIGRATIONS: string[] = [
     CHECK (embed_status IN ('none','pending','done'));
   CREATE INDEX idx_messages_embed ON messages (embed_status, ts);
   `,
+  `
+  CREATE TABLE handled_self_messages (message_id TEXT PRIMARY KEY);
+  `,
 ];
 
 export function openDb(path: string): Db {

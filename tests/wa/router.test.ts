@@ -34,6 +34,28 @@ function setup(opts: { onboarding?: 'pending' | 'done'; cmd?: (t: string) => Com
 }
 
 describe('router', () => {
+  it('handles a self-chat message id only once (duplicate deliveries, live + offline replay)', async () => {
+    const s = setup();
+    const m = selfMsg('what is pending?', { id: 'DUP1' });
+    await Promise.all([s.router.onSelfChatMessage(m), s.router.onSelfChatMessage({ ...m })]);
+    await s.router.onSelfChatMessage({ ...m });
+    expect(s.answerQuestion).toHaveBeenCalledTimes(1);
+    expect(s.wa.sent).toHaveLength(1);
+    await s.router.onSelfChatMessage(selfMsg('another', { id: 'DUP2' }));
+    expect(s.answerQuestion).toHaveBeenCalledTimes(2);
+  });
+
+  it('a handled id survives a new router on the same db (restart)', async () => {
+    const s = setup();
+    await s.router.onSelfChatMessage(selfMsg('hi', { id: 'R1' }));
+    const again = createRouter({
+      db: s.db, wa: s.wa, interview: s.interview, parseCommand: s.parseCommand, executeCommand: s.executeCommand,
+      answerQuestion: s.answerQuestion, getProfile: () => ProfileSchema.parse({ onboarding: 'done' }),
+    });
+    await again.onSelfChatMessage(selfMsg('hi', { id: 'R1' }));
+    expect(s.answerQuestion).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores messages the agent sent itself', async () => {
     const s = setup();
     const id = await s.router.send('🧪 Trial digest — hello');

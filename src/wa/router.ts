@@ -2,7 +2,7 @@ import type { Db } from '../db/schema.js';
 import type { NormalizedMessage, WaPort } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import type { Command } from '../commands/commands.js';
-import { isSentByAgent, recordSentByAgent } from '../db/repo.js';
+import { claimSelfChatMessage, isSentByAgent, recordSentByAgent } from '../db/repo.js';
 
 export const SORRY_REPLY = 'Sorry, something went wrong handling that. Please try again.';
 
@@ -70,6 +70,8 @@ export function createRouter(deps: RouterDeps): Router {
     // Checked inside the chain so an echo of a reply sent by an earlier queued message is recognised.
     if (isSentByAgent(db, m.id)) { log.debug({ id: m.id }, 'ignoring own echo'); return; }
     if (m.isHistory) return;
+    // Recorded before any work so a duplicate delivery (e.g. live + offline replay) never runs twice.
+    if (!claimSelfChatMessage(db, m.id)) { log.debug({ id: m.id }, 'ignoring duplicate self-chat message'); return; }
     const text = (m.text ?? m.mediaCaption ?? '').trim();
     if (!text) return;
     log.info({ id: m.id }, 'self-chat message');
