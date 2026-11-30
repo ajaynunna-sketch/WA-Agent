@@ -244,13 +244,42 @@ describe('executeCommand', () => {
     expect(await run(s, { type: 'set_digest', times: ['09:00'], maxLength: 'short' })).toMatch(/^Done/);
     expect(s.profile.digest).toMatchObject({ times: ['09:00'], maxLength: 'short' });
     expect(s.deps.onDigestSettingsChanged).toHaveBeenCalledTimes(1);
-    expect(await run(s, { type: 'show_learned' })).toBe('Rules:\n#3 be nice\nExamples: 1');
+    expect(await run(s, { type: 'show_learned' })).toBe('Rules:\n#3 be nice\n\nExamples:\nE1 "e" → l\n\nTo remove one, say "forget rule 3" or "forget example 1".');
     await run(s, { type: 'digest_now' });
     expect(s.deps.runDigestNow).toHaveBeenCalled();
   });
 
-  it('show_learned with no rules', async () => {
+  it('show_learned with nothing learned', async () => {
     const s = setup();
-    expect(await run(s, { type: 'show_learned' })).toBe('No rules yet.\nExamples: 0');
+    expect(await run(s, { type: 'show_learned' })).toBe("I haven't learned any rules or examples yet.");
+  });
+
+  it('show_learned lists examples with ids and shortened excerpts', async () => {
+    const long = 'x'.repeat(200);
+    const s = setup({ examples: [{ id: 3, excerpt: 'Need 50 units by Friday', label: 'not a lead', createdAt: 'x' }, { id: 4, excerpt: long, label: 'request', createdAt: 'x' }] });
+    const out = await run(s, { type: 'show_learned' });
+    expect(out).toContain('E3 "Need 50 units by Friday" → not a lead');
+    expect(out).toContain(`E4 "${'x'.repeat(79)}…" → request`);
+    expect(out).not.toContain('Rules:');
+  });
+
+  it('forget_example waits for yes, removes the example, and undo restores it', async () => {
+    const s = setup({ examples: [{ id: 3, excerpt: 'Need 50 units', label: 'not a lead', createdAt: 'x' }, { id: 4, excerpt: 'b', label: 'l', createdAt: 'x' }] });
+    expect(await run(s, { type: 'forget_example', id: 9 })).toBe('There is no example E9.');
+    const r = await run(s, { type: 'forget_example', id: 3 });
+    expect(r).toMatch(/About to forget example E3 .*Need 50 units.*Reply "yes"/);
+    expect(s.profile.examples).toHaveLength(2);
+    expect(await run(s, { type: 'confirm' }, NOW + 1)).toMatch(/^Done/);
+    expect(s.profile.examples.map((e) => e.id)).toEqual([4]);
+    expect(await run(s, { type: 'undo' }, NOW + 2)).toBe('Undone.');
+    expect(s.profile.examples.map((e) => e.id)).toEqual([3, 4]);
+    expect(s.profile.examples[0]).toMatchObject({ excerpt: 'Need 50 units', label: 'not a lead' });
+  });
+
+  it('parser prompt offers forget_example', async () => {
+    const llm = new FakeLlm();
+    llm.queueJson({ type: 'forget_example', id: 3 });
+    expect(await parseCommand(llm, 'forget example E3', null)).toEqual({ type: 'forget_example', id: 3 });
+    expect(llm.calls[0]!.system).toContain('"forget_example"');
   });
 });

@@ -126,7 +126,7 @@ export function buildCommandPrompt(text: string, lastAgentMessage: string | null
     '{"type":"tag","phone":"<number>","name":"<name>","label":"client|lead|vip|team|family|muted|other"}',
     '{"type":"mute","target":"<group number from list, phone number or name>"} / {"type":"unmute","target":"..."}',
     '{"type":"set_digest","times":["HH:mm"],"maxLength":"short|medium|long"} (both optional)',
-    '{"type":"show_learned"}, {"type":"forget_rule","id":<number>}, {"type":"list_groups"}',
+    '{"type":"show_learned"} (list learned rules and examples), {"type":"forget_rule","id":<number, e.g. 2 for #2>}, {"type":"forget_example","id":<number, e.g. 3 for E3>}, {"type":"list_groups"}',
     '{"type":"track_group","index":<number>,"client":"<client>","purpose":"<purpose>"}, {"type":"untrack_group","index":<number>}',
     '{"type":"close_item","who":"<client or person>"}, {"type":"digest_now"}, {"type":"end_trial"}, {"type":"pause"}, {"type":"resume"}, {"type":"undo"}',
     '{"type":"not_a_command"} when the message is not a command to you (e.g. a question about chats).',

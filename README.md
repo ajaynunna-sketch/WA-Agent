@@ -198,8 +198,9 @@ Send these in "Message yourself". You can use your own words. These are examples
 | `tag +91 98765 43210 Ravi as client` | Labels a contact: client, lead, vip, team, family, muted, other. |
 | `that's not a lead` | Corrects the last digest. The assistant learns from it. |
 | `always treat invoices as requests` | Adds a standing rule. |
-| `show what you've learned` | Lists rules and corrections. |
-| `forget rule 4` | Removes a rule. |
+| `show what you've learned` | Lists your rules (`#4 …`) and learned examples (`E3 "…" → not a lead`). |
+| `forget rule 4` | Removes rule #4 (asks for "yes" first). |
+| `forget example 3` | Removes learned example E3 (asks for "yes" first). |
 | `digest at 9am and 6pm, short` | Changes digest times and length. |
 | `I replied to Acme` | Closes the open item for that client. |
 | `end trial` | Turns off trial mode (digests start with "Trial digest" until you do). |
@@ -318,5 +319,5 @@ ollama list
 - [ ] A test contact sent "Can you share the SEO report?" in a tracked group. Within about 3 minutes, "digest now" lists it under *Waiting on you*.
 - [ ] You replied to it from your phone. The next "digest now" no longer lists it.
 - [ ] You asked "has <client> responded on the proposal?" and the answer has a Sources block.
-- [ ] You sent "that's not a lead" after a digest and got "Done ... undo". "show what you've learned" lists it.
+- [ ] You sent "that's not a lead" after a digest and got "Done ... undo". "show what you've learned" lists it as an example (`E1 ...`), and "forget example 1" then "yes" removes it.
 - [ ] You checked your phone's chat list: no message was sent to anyone except yourself.

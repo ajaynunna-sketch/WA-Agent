@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { LlmClient, WaPort } from '../types.js';
 import type { Db } from './../db/schema.js';
 import {
-  ContactLabel, MAX_TRACKED_GROUPS, TrackLimitError, addExample, addRule, removeRule, saveProfile,
+  ContactLabel, MAX_TRACKED_GROUPS, TrackLimitError, addExample, addRule, removeExample, removeRule, saveProfile,
   trackGroup, untrackGroup, type Profile,
 } from '../profile/profile.js';
 import { buildCommandPrompt } from '../llm/prompts.js';
@@ -29,6 +29,7 @@ const CommandSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('show_learned') }),
   z.object({ type: z.literal('forget_rule'), id: z.number().int() }),
+  z.object({ type: z.literal('forget_example'), id: z.number().int() }),
   z.object({ type: z.literal('list_groups') }),
   z.object({ type: z.literal('track_group'), index: z.number().int(), client: z.string(), purpose: z.string() }),
   z.object({ type: z.literal('untrack_group'), index: z.number().int() }),
@@ -87,11 +88,13 @@ const PLEASE_LIST = 'Please send "list my groups" first.';
 type ChatSnap = { id: string; tracked: number; client: string | null; purpose: string | null } | { id: string; absent: true };
 type Person = Profile['people'][number];
 type Rule = Profile['rules'][number];
+type Example = Profile['examples'][number];
 /** Inverse deltas, applied to the CURRENT profile so unrelated later changes survive an undo. */
 type UndoOp =
   | { k: 'removeRule'; id: number }
   | { k: 'removeExample'; id: number }
   | { k: 'restoreRule'; rule: Rule }
+  | { k: 'restoreExample'; example: Example }
   | { k: 'person'; added: Person; removed: Person[] }
   | { k: 'muted'; jid: string; was: boolean }
   | { k: 'digest'; times: string[]; maxLength: 'short' | 'medium' | 'long' }
@@ -106,6 +109,9 @@ function applyUndoOp(p: Profile, op: UndoOp): Profile {
     case 'restoreRule':
       return p.rules.some((r) => r.id === op.rule.id) ? p
         : { ...p, rules: [...p.rules, op.rule].sort((a, b) => a.id - b.id) };
+    case 'restoreExample':
+      return p.examples.some((e) => e.id === op.example.id) ? p
+        : { ...p, examples: [...p.examples, op.example].sort((a, b) => a.id - b.id) };
     case 'person': {
       const same = (a: Person, b: Person): boolean => a.name === b.name && a.phone === b.phone && a.label === b.label;
       return { ...p, people: [...p.people.filter((x) => !same(x, op.added)), ...op.removed] };
@@ -125,6 +131,7 @@ function applyUndoOp(p: Profile, op: UndoOp): Profile {
 
 type PendingOp =
   | { t: 'forget_rule'; id: number }
+  | { t: 'forget_example'; id: number }
   | { t: 'mute'; jid: string }
   | { t: 'end_trial' }
   | { t: 'untrack'; jid: string }
@@ -219,6 +226,11 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       if (!rule) return `There is no rule #${cmd.id}.`;
       return stash(deps, now, `forget rule #${rule.id} (${JSON.stringify(clean(rule.text, 80))})`, { t: 'forget_rule', id: rule.id });
     }
+    case 'forget_example': {
+      const ex = p.examples.find((e) => e.id === cmd.id);
+      if (!ex) return `There is no example E${cmd.id}.`;
+      return stash(deps, now, `forget example E${ex.id} (${JSON.stringify(clean(ex.excerpt, 80))} → ${clean(ex.label)})`, { t: 'forget_example', id: ex.id });
+    }
     case 'mute': {
       const r = resolveTarget(deps, cmd.target);
       if ('error' in r) return r.error;
@@ -254,8 +266,14 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     }
 
     case 'show_learned': {
-      const rules = p.rules.length ? p.rules.map((r) => `#${r.id} ${r.text}`).join('\n') : 'No rules yet.';
-      return `${p.rules.length ? 'Rules:\n' : ''}${rules}\nExamples: ${p.examples.length}`;
+      if (!p.rules.length && !p.examples.length) return "I haven't learned any rules or examples yet.";
+      const short = (t: string): string => { const c = clean(t, 500); return c.length > 80 ? `${c.slice(0, 79)}…` : c; };
+      const parts: string[] = [];
+      if (p.rules.length) parts.push(`Rules:\n${p.rules.map((r) => `#${r.id} ${r.text}`).join('\n')}`);
+      if (p.examples.length) parts.push(`Examples:\n${p.examples.map((e) => `E${e.id} "${short(e.excerpt)}" → ${e.label}`).join('\n')}`);
+      const hint = [p.rules[0] && `"forget rule ${p.rules[0].id}"`, p.examples[0] && `"forget example ${p.examples[0].id}"`].filter(Boolean).join(' or ');
+      parts.push(`To remove one, say ${hint}.`);
+      return parts.join('\n\n');
     }
 
     case 'list_groups': {
@@ -331,6 +349,13 @@ function confirm(deps: CommandDeps, now: number): string {
       const r = removeRule(p, op.id);
       if (!r.removed) return NOOP;
       log({ ops: [{ k: 'restoreRule', rule: p.rules.find((x) => x.id === op.id)! }] });
+      commit(deps, r.profile);
+      break;
+    }
+    case 'forget_example': {
+      const r = removeExample(p, op.id);
+      if (!r.removed) return NOOP;
+      log({ ops: [{ k: 'restoreExample', example: p.examples.find((x) => x.id === op.id)! }] });
       commit(deps, r.profile);
       break;
     }
