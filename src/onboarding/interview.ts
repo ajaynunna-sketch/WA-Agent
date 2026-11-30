@@ -4,10 +4,17 @@ import type { Db } from '../db/schema.js';
 import { MAX_TRACKED_GROUPS, TrackLimitError, saveProfile, trackGroup, type Profile } from '../profile/profile.js';
 import { recordSentByAgent, setChatTracking, upsertChat } from '../db/repo.js';
 import { buildOnboardingPrompt, type OnboardingKind } from '../llm/prompts.js';
+import { LlmFormatError } from '../llm/client.js';
 
 export const PRIVACY_LINE = 'Everything stays on this server. The person who runs the server can technically access it.';
 export const DONE_LINE = "Setup done. I'm in trial mode — correct me anytime.";
 const RETRY_PREFIX = "Sorry, I didn't catch that.";
+export const MODEL_DOWN = "My model isn't reachable right now — send your answer again in a minute.";
+
+/** The answer could not be understood (as opposed to the model being unreachable). */
+class AnswerFormatError extends Error {}
+const isFormatError = (err: unknown): boolean =>
+  err instanceof LlmFormatError || err instanceof AnswerFormatError || err instanceof z.ZodError;
 const GROUPS_FAILED = "I couldn't load your groups — you can do this later with 'list my groups'.";
 
 export const QUESTIONS: string[] = [
@@ -56,6 +63,7 @@ export interface InterviewDeps {
   profilePath: string;
   getProfile: () => Profile;
   setProfile: (p: Profile) => void;
+  log?: (msg: string, err: unknown) => void;
 }
 
 type Group = { id: string; name: string };
@@ -97,6 +105,7 @@ export function createInterview(deps: InterviewDeps): {
   onAnswer(text: string): Promise<'continue' | 'done'>;
 } {
   const { llm, wa, db, profilePath } = deps;
+  const log = deps.log ?? ((m: string, e: unknown) => console.error(`[onboarding] ${m}`, e));
   let failedStep = -1; // step already re-asked once
   let groupCache: Group[] | null = null;
 
@@ -215,7 +224,7 @@ export function createInterview(deps: InterviewDeps): {
       seen.add(g.index);
       return true;
     });
-    if (r.groups.length > 0 && valid.length === 0) throw new Error('no valid group index');
+    if (r.groups.length > 0 && valid.length === 0) throw new AnswerFormatError('no valid group index');
     const chosen = valid.slice(0, MAX_TRACKED_GROUPS);
     const notes: string[] = [];
     if (ignored.length) notes.push(`Ignored: ${[...new Set(ignored)].join(', ')} (not in the list).`);
@@ -259,7 +268,13 @@ export function createInterview(deps: InterviewDeps): {
       let result: { profile: Profile; note?: string };
       try {
         result = await apply(step, answer, p);
-      } catch {
+      } catch (err) {
+        if (!isFormatError(err)) {
+          // Transport/HTTP/timeout: the answer may be fine. Keep the step and ask for it again later.
+          log(`model call failed at step ${step}`, err);
+          await send(MODEL_DOWN);
+          return 'continue';
+        }
         if (failedStep !== step) {
           failedStep = step;
           return askCurrent(`${RETRY_PREFIX}\n\n`);

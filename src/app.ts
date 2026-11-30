@@ -113,7 +113,10 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     runDigestNow: () => scheduler.runNow(),
     onDigestSettingsChanged: () => scheduler.reschedule(),
   };
-  const interview = createInterview({ llm, wa: agentWa, db, profilePath, getProfile, setProfile });
+  const interview = createInterview({
+    llm, wa: agentWa, db, profilePath, getProfile, setProfile,
+    log: (msg, err) => log.error({ err, module: 'onboarding' }, msg),
+  });
   const router = createRouter({
     db, wa: agentWa, interview, getProfile,
     parseCommand: (text, last) => parseCommand(llm, text, last),

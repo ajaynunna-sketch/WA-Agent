@@ -6,6 +6,7 @@ import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, loadProfile, saveProfile, type Profile } from '../../src/profile/profile.js';
 import { getChat, isSentByAgent } from '../../src/db/repo.js';
 import { createInterview, QUESTIONS } from '../../src/onboarding/interview.js';
+import { LlmFormatError } from '../../src/llm/client.js';
 import { FakeLlm, FakeWa } from '../fakes.js';
 
 function setup(init: Record<string, unknown> = {}) {
@@ -59,7 +60,7 @@ describe('interview', () => {
   it('skip leaves defaults; failure re-asks once then skips', async () => {
     const s = setup({ onboardingStep: 3 });
     await s.iv.start();
-    s.llm.failNext(new Error('boom'));
+    s.llm.failNext(new LlmFormatError('bad output'));
     await s.iv.onAnswer('blah');
     expect(s.wa.sent.at(-1)).toMatch(/^Sorry, I didn't catch that\./);
     expect(s.wa.sent.at(-1)).toContain(QUESTIONS[3]);
@@ -70,6 +71,29 @@ describe('interview', () => {
     expect(s.profile.definitions.lead).toBe('');
     await s.iv.onAnswer(' SKIP ');
     expect(s.profile.onboardingStep).toBe(5);
+  });
+
+  it('model unreachable (transport/HTTP error) keeps the step, says so and logs; never skips the question', async () => {
+    const s = setup({ onboardingStep: 3 });
+    const logged: unknown[] = [];
+    const iv = createInterview({ ...s.deps, log: (_msg: string, err: unknown) => { logged.push(err); } });
+    await iv.start();
+    const asked = s.wa.sent.length;
+    for (let i = 0; i < 3; i++) {
+      s.llm.failNext(new Error('LLM request to /api/chat failed: HTTP 502'));
+      expect(await iv.onAnswer('anyone asking for a quote')).toBe('continue');
+      expect(s.wa.sent.at(-1)).toBe("My model isn't reachable right now — send your answer again in a minute.");
+      expect(s.profile.onboardingStep).toBe(3);
+    }
+    expect(s.wa.sent).toHaveLength(asked + 3);
+    expect(logged).toHaveLength(3);
+    s.llm.failNext(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    await iv.onAnswer('anyone asking for a quote');
+    expect(s.profile.onboardingStep).toBe(3);
+    s.llm.queueJson({ definition: 'anyone asking for a quote' });
+    await iv.onAnswer('anyone asking for a quote');
+    expect(s.profile.onboardingStep).toBe(4);
+    expect(s.profile.definitions.lead).toBe('anyone asking for a quote');
   });
 
   it('group step tracks chosen groups by jid, reusing client name', async () => {
