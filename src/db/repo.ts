@@ -310,3 +310,33 @@ export function messagesBetween(db: Db, start: number, end: number, limit: numbe
     .all(start, end, limit) as Row[];
   return rows.map(toMessage);
 }
+
+// ---------- pending actions & undo log ----------
+
+function insertJsonRow(db: Db, table: 'pending_actions' | 'undo_log', at: number, payload: unknown): number {
+  return Number(db.prepare(`INSERT INTO ${table} (created_at, payload_json) VALUES (?,?)`).run(at, JSON.stringify(payload)).lastInsertRowid);
+}
+export interface JsonRow<T> { id: number; createdAt: number; payload: T }
+function latestJsonRow<T>(db: Db, table: 'pending_actions' | 'undo_log', since?: number): JsonRow<T> | undefined {
+  const r = db.prepare(
+    `SELECT * FROM ${table} ${since !== undefined ? 'WHERE created_at >= ?' : ''} ORDER BY created_at DESC, id DESC LIMIT 1`,
+  ).get(...(since !== undefined ? [since] : [])) as Row | undefined;
+  return r ? { id: r.id, createdAt: r.created_at, payload: JSON.parse(r.payload_json) as T } : undefined;
+}
+
+export const insertPendingAction = (db: Db, at: number, payload: unknown): number => insertJsonRow(db, 'pending_actions', at, payload);
+export const latestPendingAction = <T>(db: Db, since?: number): JsonRow<T> | undefined => latestJsonRow<T>(db, 'pending_actions', since);
+export function clearPendingActions(db: Db): void { db.prepare('DELETE FROM pending_actions').run(); }
+
+export const insertUndo = (db: Db, at: number, payload: unknown): number => insertJsonRow(db, 'undo_log', at, payload);
+export const latestUndo = <T>(db: Db, since?: number): JsonRow<T> | undefined => latestJsonRow<T>(db, 'undo_log', since);
+export function deleteUndo(db: Db, id: number): void { db.prepare('DELETE FROM undo_log WHERE id = ?').run(id); }
+
+export function reopenItem(db: Db, id: number): void {
+  db.prepare(`UPDATE items SET status = 'open', closed_by = NULL, closed_at = NULL WHERE id = ?`).run(id);
+}
+
+/** Exact restore of a chat's tracking columns (unlike setChatTracking, can set NULLs). */
+export function restoreChatTracking(db: Db, id: string, s: { tracked: number; client: string | null; purpose: string | null }): void {
+  db.prepare('UPDATE chats SET tracked = ?, client = ?, purpose = ? WHERE id = ?').run(s.tracked, s.client, s.purpose, id);
+}

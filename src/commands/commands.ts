@@ -1,0 +1,332 @@
+import { z } from 'zod';
+import type { LlmClient, WaPort } from '../types.js';
+import type { Db } from './../db/schema.js';
+import {
+  ContactLabel, MAX_TRACKED_GROUPS, TrackLimitError, addExample, addRule, removeRule, saveProfile,
+  trackGroup, untrackGroup, type Profile,
+} from '../profile/profile.js';
+import { buildCommandPrompt } from '../llm/prompts.js';
+import { resolveClient } from '../ask/answer.js';
+import {
+  clearPendingActions, closeItem, deleteUndo, getChat, insertPendingAction, insertUndo, latestPendingAction,
+  latestUndo, listItems, reopenItem, restoreChatTracking, setChatTracking, upsertChat,
+} from '../db/repo.js';
+
+export const PENDING_TTL_MS = 10 * 60_000;
+export const UNDO_WINDOW_MS = 24 * 3600_000;
+
+const Time = z.string();
+const CommandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('correction'), excerpt: z.string(), label: z.string() }),
+  z.object({ type: z.literal('add_rule'), text: z.string() }),
+  z.object({ type: z.literal('tag'), phone: z.string(), name: z.string(), label: ContactLabel }),
+  z.object({ type: z.literal('mute'), target: z.string() }),
+  z.object({ type: z.literal('unmute'), target: z.string() }),
+  z.object({
+    type: z.literal('set_digest'),
+    times: z.array(Time).nullish(),
+    maxLength: z.enum(['short', 'medium', 'long']).nullish(),
+  }),
+  z.object({ type: z.literal('show_learned') }),
+  z.object({ type: z.literal('forget_rule'), id: z.number().int() }),
+  z.object({ type: z.literal('list_groups') }),
+  z.object({ type: z.literal('track_group'), index: z.number().int(), client: z.string(), purpose: z.string() }),
+  z.object({ type: z.literal('untrack_group'), index: z.number().int() }),
+  z.object({ type: z.literal('close_item'), who: z.string() }),
+  z.object({ type: z.literal('digest_now') }),
+  z.object({ type: z.literal('end_trial') }),
+  z.object({ type: z.literal('pause') }),
+  z.object({ type: z.literal('resume') }),
+  z.object({ type: z.literal('undo') }),
+  z.object({ type: z.literal('confirm') }),
+  z.object({ type: z.literal('cancel') }),
+  z.object({ type: z.literal('not_a_command') }),
+]);
+export type Command = z.infer<typeof CommandSchema>;
+
+export async function parseCommand(llm: LlmClient, text: string, lastAgentMessage: string | null): Promise<Command> {
+  const t = text.trim().toLowerCase();
+  if (t === 'yes' || t === 'y' || t === 'confirm') return { type: 'confirm' };
+  if (t === 'no' || t === 'cancel') return { type: 'cancel' };
+  if (t === 'undo') return { type: 'undo' };
+  try {
+    const { system, user } = buildCommandPrompt(text, lastAgentMessage);
+    return await llm.json({ system, user, schema: CommandSchema, priority: 'ask', size: 'small' });
+  } catch {
+    return { type: 'not_a_command' };
+  }
+}
+
+export interface CommandDeps {
+  db: Db;
+  llm: LlmClient;
+  wa: WaPort;
+  profilePath: string;
+  getProfile: () => Profile;
+  setProfile: (p: Profile) => void;
+  runDigestNow: () => Promise<void>;
+  onDigestSettingsChanged: () => void;
+}
+
+// ---------- group numbering (in memory, per process, per db) ----------
+
+const groupLists = new WeakMap<Db, Map<number, { id: string; name: string }>>();
+
+// ---------- helpers ----------
+
+const clean = (s: string, max = 60): string => s.replace(/\s+/g, ' ').trim().slice(0, max);
+const digitsOf = (s: string): string => s.replace(/\D/g, '');
+const jidName = (p: Profile, jid: string): string =>
+  p.trackedGroups.find((g) => g.jid === jid)?.name
+  ?? p.people.find((x) => `${digitsOf(x.phone)}@s.whatsapp.net` === jid)?.name
+  ?? jid.split('@')[0]!;
+const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
+const PLEASE_LIST = 'Please send "list my groups" first.';
+
+type ChatSnap = { id: string; tracked: number; client: string | null; purpose: string | null } | { id: string; absent: true };
+interface UndoPayload { profile?: Profile; chats?: ChatSnap[]; reopen?: number[]; digest?: boolean }
+
+type PendingOp =
+  | { t: 'forget_rule'; id: number }
+  | { t: 'mute'; jid: string }
+  | { t: 'end_trial' }
+  | { t: 'untrack'; jid: string }
+  | { t: 'close'; ids: number[] };
+interface PendingPayload { description: string; op: PendingOp }
+
+function snapChat(db: Db, id: string): ChatSnap {
+  const c = getChat(db, id);
+  return c ? { id, tracked: c.tracked, client: c.client, purpose: c.purpose } : { id, absent: true };
+}
+
+function commit(deps: CommandDeps, p: Profile): void {
+  saveProfile(deps.profilePath, p);
+  deps.setProfile(p);
+}
+
+/** Resolves a mute/unmute target to a chat JID, or a reason string. */
+function resolveTarget(deps: CommandDeps, target: string): { jid: string } | { error: string } {
+  const t = target.trim();
+  const ask = `I couldn't tell who "${clean(t, 40)}" is — please clarify with a group number, a phone number or a saved name.`;
+  if (/^\d{1,3}$/.test(t)) {
+    const g = groupLists.get(deps.db)?.get(Number(t));
+    return g ? { jid: g.id } : { error: PLEASE_LIST };
+  }
+  if (/^[+\d][\d\s\-()+]*$/.test(t) && digitsOf(t).length >= 7) return { jid: `${digitsOf(t)}@s.whatsapp.net` };
+  if (t.endsWith('@g.us') || t.endsWith('@s.whatsapp.net')) return { jid: t };
+  if (!t) return { error: ask };
+  const p = deps.getProfile();
+  const lower = t.toLowerCase();
+  const direct = p.trackedGroups.filter((g) => g.name.toLowerCase() === lower).map((g) => g.jid);
+  if (direct.length === 1) return { jid: direct[0]! };
+  const r = resolveClient(deps.db, p, t);
+  const ids = r.ids.filter((i) => i.endsWith('@g.us') || i.endsWith('@s.whatsapp.net'));
+  if (ids.length === 1 && !('ambiguous' in r)) return { jid: ids[0]! };
+  return { error: ask };
+}
+
+function stash(deps: CommandDeps, now: number, description: string, op: PendingOp): string {
+  insertPendingAction(deps.db, now, { description, op } satisfies PendingPayload);
+  return `About to ${description}. Reply "yes" to confirm.`;
+}
+
+// ---------- execute ----------
+
+export async function executeCommand(deps: CommandDeps, cmd: Command, now: number): Promise<string> {
+  const { db } = deps;
+  const p = deps.getProfile();
+  const logUndo = (u: UndoPayload): void => { insertUndo(db, now, u); };
+
+  switch (cmd.type) {
+    case 'not_a_command':
+      return '';
+
+    case 'confirm': return confirm(deps, now);
+    case 'cancel':
+      clearPendingActions(db);
+      return 'Cancelled.';
+    case 'undo': return undo(deps, now);
+
+    case 'correction': {
+      const excerpt = clean(cmd.excerpt, 500);
+      const label = clean(cmd.label);
+      if (!excerpt || !label) return 'I need the text and the correct label to learn from that.';
+      logUndo({ profile: p });
+      commit(deps, addExample(p, excerpt, label));
+      return DONE(`learned that "${clean(excerpt, 80)}" is ${label}`);
+    }
+    case 'add_rule': {
+      const text = clean(cmd.text, 300);
+      if (!text) return 'What should the rule say?';
+      logUndo({ profile: p });
+      commit(deps, addRule(p, text));
+      return DONE(`added rule "${text}"`);
+    }
+    case 'tag': {
+      const name = clean(cmd.name);
+      const d = digitsOf(cmd.phone);
+      if (!d || !name) return 'I need a phone number and a name to tag someone.';
+      logUndo({ profile: p });
+      // Same number with/without country code counts as the same person (>=10 digits suffix match).
+      const same = (a: string, b: string): boolean => a === b || (Math.min(a.length, b.length) >= 10 && (a.endsWith(b) || b.endsWith(a)));
+      const people = p.people.filter((x) => !same(digitsOf(x.phone), d));
+      commit(deps, { ...p, people: [...people, { name, phone: cmd.phone.trim(), label: cmd.label }] });
+      return DONE(`tagged ${name} as ${cmd.label}`);
+    }
+
+    case 'forget_rule': {
+      const rule = p.rules.find((r) => r.id === cmd.id);
+      if (!rule) return `There is no rule #${cmd.id}.`;
+      return stash(deps, now, `forget rule #${rule.id} (${JSON.stringify(clean(rule.text, 80))})`, { t: 'forget_rule', id: rule.id });
+    }
+    case 'mute': {
+      const r = resolveTarget(deps, cmd.target);
+      if ('error' in r) return r.error;
+      if (p.muted.includes(r.jid)) return `${jidName(p, r.jid)} is already muted.`;
+      return stash(deps, now, `mute ${jidName(p, r.jid)}`, { t: 'mute', jid: r.jid });
+    }
+    case 'unmute': {
+      const r = resolveTarget(deps, cmd.target);
+      if ('error' in r) return r.error;
+      if (!p.muted.includes(r.jid)) return `${jidName(p, r.jid)} isn't muted.`;
+      logUndo({ profile: p });
+      commit(deps, { ...p, muted: p.muted.filter((j) => j !== r.jid) });
+      return DONE(`unmuted ${jidName(p, r.jid)}`);
+    }
+    case 'end_trial':
+      if (!p.trial) return 'Trial mode is already off.';
+      return stash(deps, now, 'end trial mode (digests will no longer be marked as trial)', { t: 'end_trial' });
+
+    case 'set_digest': {
+      const times = cmd.times ?? undefined;
+      const maxLength = cmd.maxLength ?? undefined;
+      if (times === undefined && maxLength === undefined) return 'What should I change — digest times (HH:mm) or length (short/medium/long)?';
+      if (times !== undefined) {
+        if (times.length === 0 || !times.every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t))) {
+          return 'Digest times must be in 24-hour HH:mm format, e.g. 08:30.';
+        }
+      }
+      logUndo({ profile: p, digest: true });
+      commit(deps, { ...p, digest: { ...p.digest, times: times ?? p.digest.times, maxLength: maxLength ?? p.digest.maxLength } });
+      deps.onDigestSettingsChanged();
+      const bits = [times && `times ${times.join(', ')}`, maxLength && `length ${maxLength}`].filter(Boolean);
+      return DONE(`digest set to ${bits.join(', ')}`);
+    }
+
+    case 'show_learned': {
+      const rules = p.rules.length ? p.rules.map((r) => `#${r.id} ${r.text}`).join('\n') : 'No rules yet.';
+      return `${p.rules.length ? 'Rules:\n' : ''}${rules}\nExamples: ${p.examples.length}`;
+    }
+
+    case 'list_groups': {
+      const groups = (await deps.wa.listGroups()).slice().sort((a, b) => a.name.localeCompare(b.name));
+      groupLists.set(db, new Map(groups.map((g, i) => [i + 1, g])));
+      if (groups.length === 0) return 'No groups found.';
+      const tracked = new Set(p.trackedGroups.map((g) => g.jid));
+      return groups.map((g, i) => `${i + 1}. ${g.name}${tracked.has(g.id) ? ' ✅' : ''}`).join('\n');
+    }
+    case 'track_group': {
+      const g = groupLists.get(db)?.get(cmd.index);
+      if (!g) return PLEASE_LIST;
+      const client = clean(cmd.client);
+      const purpose = clean(cmd.purpose, 200);
+      const before = snapChat(db, g.id);
+      let next: Profile;
+      try {
+        next = trackGroup(p, { jid: g.id, name: g.name, client, purpose });
+      } catch (e) {
+        if (e instanceof TrackLimitError) return `You're already tracking ${MAX_TRACKED_GROUPS} groups — untrack one first.`;
+        throw e;
+      }
+      logUndo({ profile: p, chats: [before] });
+      commit(deps, next);
+      upsertChat(db, { id: g.id, type: 'group', name: g.name });
+      setChatTracking(db, g.id, true, client, purpose);
+      return DONE(`now tracking ${g.name} (${client})`);
+    }
+    case 'untrack_group': {
+      const g = groupLists.get(db)?.get(cmd.index);
+      if (!g) return PLEASE_LIST;
+      if (!p.trackedGroups.some((x) => x.jid === g.id)) return `${g.name} isn't tracked.`;
+      return stash(deps, now, `stop tracking ${g.name}`, { t: 'untrack', jid: g.id });
+    }
+
+    case 'close_item': {
+      const who = clean(cmd.who, 80);
+      const r = resolveClient(db, p, who);
+      if ('ambiguous' in r) return `"${who}" matches more than one: ${r.ambiguous.join(', ')}. Please be more specific.`;
+      const items = listItems(db, { status: 'open', chatIds: r.ids });
+      if (items.length === 0) return `No open items for ${who}.`;
+      if (items.length > 1) return stash(deps, now, `close ${items.length} open items for ${who}`, { t: 'close', ids: items.map((i) => i.id) });
+      closeItem(db, items[0]!.id, 'command', now);
+      logUndo({ reopen: [items[0]!.id] });
+      return DONE(`closed "${clean(items[0]!.summary, 80)}"`);
+    }
+
+    case 'digest_now':
+      await deps.runDigestNow();
+      return 'Digest sent.';
+    case 'pause':
+      commit(deps, { ...p, paused: true });
+      return 'Paused. Say "resume" to start again.';
+    case 'resume':
+      commit(deps, { ...p, paused: false });
+      return 'Resumed.';
+  }
+}
+
+function confirm(deps: CommandDeps, now: number): string {
+  const { db } = deps;
+  const newest = latestPendingAction<PendingPayload>(db);
+  if (!newest) return 'Nothing to confirm.';
+  clearPendingActions(db);
+  if (now - newest.createdAt > PENDING_TTL_MS) return 'That request expired — please ask again.';
+  const { op, description } = newest.payload;
+  const p = deps.getProfile();
+  const log = (u: UndoPayload): void => { insertUndo(db, now, u); };
+  switch (op.t) {
+    case 'forget_rule': {
+      const r = removeRule(p, op.id);
+      if (!r.removed) return `Rule #${op.id} is already gone.`;
+      log({ profile: p });
+      commit(deps, r.profile);
+      break;
+    }
+    case 'mute':
+      log({ profile: p });
+      commit(deps, { ...p, muted: p.muted.includes(op.jid) ? p.muted : [...p.muted, op.jid] });
+      break;
+    case 'end_trial':
+      log({ profile: p });
+      commit(deps, { ...p, trial: false });
+      break;
+    case 'untrack':
+      log({ profile: p, chats: [snapChat(db, op.jid)] });
+      commit(deps, untrackGroup(p, op.jid));
+      setChatTracking(db, op.jid, false);
+      break;
+    case 'close': {
+      const open = listItems(db, { status: 'open', chatIds: undefined }).filter((i) => op.ids.includes(i.id));
+      for (const i of open) closeItem(db, i.id, 'command', now);
+      log({ reopen: open.map((i) => i.id) });
+      break;
+    }
+  }
+  return DONE(description);
+}
+
+function undo(deps: CommandDeps, now: number): string {
+  const { db } = deps;
+  const entry = latestUndo<UndoPayload>(db, now - UNDO_WINDOW_MS);
+  if (!entry) return 'Nothing to undo.';
+  const u = entry.payload;
+  if (u.profile) commit(deps, u.profile);
+  for (const c of u.chats ?? []) {
+    if ('absent' in c) restoreChatTracking(db, c.id, { tracked: 0, client: null, purpose: null });
+    else restoreChatTracking(db, c.id, c);
+  }
+  for (const id of u.reopen ?? []) reopenItem(db, id);
+  if (u.digest) deps.onDigestSettingsChanged();
+  deleteUndo(db, entry.id);
+  return 'Undone.';
+}
