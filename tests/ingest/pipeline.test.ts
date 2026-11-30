@@ -129,6 +129,34 @@ describe('pipeline', () => {
     llm.queueJson({ results: [{ messageId: m.id, kind: 'none', summary: '' }] });
     await p.handle(ev(m));
     expect(llm.calls.find((c) => c.kind === 'embed')!.priority).toBe('backfill');
+    expect(llm.calls.find((c) => c.kind === 'json')!.priority).toBe('backfill');
+  });
+
+  it('history classification uses backfill priority for own, batched and retried messages; live stays classify', async () => {
+    const { db, p, llm, classifyCalls } = setup();
+    const own = makeMsg({ ts: NOW - 86_400_000, isHistory: true, fromMe: true, text: 'will send it tomorrow' });
+    llm.queueJson({ expectsReply: false, summary: '', addressesItemIds: [] });
+    await p.handle(ev(own));
+    expect(classifyCalls().at(-1)!.priority).toBe('backfill');
+
+    await p.handle(ev(fresh({ chatId: GROUP, chatType: 'group', text: 'seed' })));
+    setChatTracking(db, GROUP, true);
+    const h = makeMsg({ chatId: GROUP, chatType: 'group', ts: NOW - 86_400_000, isHistory: true, text: 'old group request' });
+    llm.queueJson({ results: [{ messageId: h.id, kind: 'none', summary: '' }] });
+    await p.handle(ev(h));
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(classifyCalls().at(-1)!.priority).toBe('backfill');
+
+    const r = makeMsg({ ts: NOW - 86_400_000, isHistory: true, text: 'retry me please' });
+    await p.handle(ev(r)); // no queued json -> pending
+    llm.queueJson({ results: [{ messageId: r.id, kind: 'none', summary: '' }] });
+    await p.retryPending();
+    expect(classifyCalls().at(-1)!.priority).toBe('backfill');
+
+    const live = fresh({ text: 'live request please' });
+    llm.queueJson({ results: [{ messageId: live.id, kind: 'none', summary: '' }] });
+    await p.handle(ev(live));
+    expect(classifyCalls().at(-1)!.priority).toBe('classify');
   });
 
   it('muted chats are stored but skipped', async () => {

@@ -26,6 +26,10 @@ const RETRY_LIMIT = 50;
 
 type Route = 'own' | 'single' | 'batch' | 'skip';
 
+/** History (synced or offline-queue) work runs below live classification in the LLM queue. */
+const priorityOf = (msgs: NormalizedMessage[]): 'classify' | 'backfill' =>
+  msgs.every((m) => m.isHistory) ? 'backfill' : 'classify';
+
 export function createPipeline(deps: PipelineDeps): {
   handle(e: WaEvent): Promise<void>;
   retryPending(): Promise<number>;
@@ -63,11 +67,12 @@ export function createPipeline(deps: PipelineDeps): {
 
   async function classifyOne(m: NormalizedMessage, kind: 'own' | 'single'): Promise<void> {
     const d = { db, llm, profile: deps.profile() };
+    const priority = priorityOf([m]);
     if (kind === 'own') {
-      await classifyOwnMessage(d, m, 'classify');
+      await classifyOwnMessage(d, m, priority);
       setClassifyStatus(db, m.id, 'done');
     } else {
-      await classifyBatch(d, [m], 'classify');
+      await classifyBatch(d, [m], priority);
     }
   }
 
@@ -76,7 +81,7 @@ export function createPipeline(deps: PipelineDeps): {
     const msgs = held.map((m) => getMessage(db, m.id)).filter((m): m is NormalizedMessage => m !== undefined);
     if (msgs.length === 0) return;
     try {
-      await classifyBatch({ db, llm, profile: deps.profile() }, msgs, 'classify');
+      await classifyBatch({ db, llm, profile: deps.profile() }, msgs, priorityOf(msgs));
     } catch (err) {
       log(`batch classification failed for ${chatId}`, err);
       for (const m of msgs) setClassifyStatus(db, m.id, 'pending');
@@ -143,7 +148,7 @@ export function createPipeline(deps: PipelineDeps): {
     }
     for (const [chatId, msgs] of groups) {
       try {
-        await classifyBatch({ db, llm, profile: deps.profile() }, msgs, 'classify');
+        await classifyBatch({ db, llm, profile: deps.profile() }, msgs, priorityOf(msgs));
         done += msgs.length;
       } catch (err) {
         log(`retry batch classification failed for ${chatId}`, err);
