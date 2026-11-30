@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { startProxy } from '../../llm-proxy/src/server.js';
+import { proxyOptionsFromEnv, startProxy } from '../../llm-proxy/src/server.js';
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => { while (closers.length) await closers.pop()!(); });
@@ -109,5 +109,76 @@ describe('llm proxy', () => {
     const proxy = await startProxy({ port: 0, ollamaUrl: 'http://127.0.0.1:1' });
     closers.push(proxy.close);
     expect((await post(proxy.port, '/other', '{}')).status).toBe(404);
+  });
+
+  it('only forwards /api/chat and /api/embed; other /api paths get 404 without reaching Ollama', async () => {
+    const paths: string[] = [];
+    const ollama = await listen((req, res) => { paths.push(req.url!); res.end('{}'); });
+    const proxy = await startProxy({ port: 0, ollamaUrl: `http://127.0.0.1:${ollama.port}` });
+    closers.push(proxy.close);
+    for (const p of ['/api/pull', '/api/delete', '/api/generate', '/api/tags', '/api/chat/x', '/api/chatty']) {
+      expect((await post(proxy.port, p, '{}', 'ask')).status).toBe(404);
+    }
+    expect((await post(proxy.port, '/api/chat', '{}', 'ask')).status).toBe(200);
+    expect((await post(proxy.port, '/api/embed', '{}', 'ask')).status).toBe(200);
+    expect((await post(proxy.port, '/api/chat?x=1', '{}', 'ask')).status).toBe(200);
+    expect(paths).toEqual(['/api/chat', '/api/embed', '/api/chat?x=1']);
+  });
+
+  it('times out a slow upstream with 504 JSON and frees the slot', async () => {
+    const received: string[] = [];
+    const ollama = await listen(async (req, res) => {
+      let b = ''; for await (const c of req) b += c;
+      received.push(b);
+      if (b === 'slow') return; // never answers
+      res.end(JSON.stringify({ echo: b }));
+    });
+    const proxy = await startProxy({ port: 0, ollamaUrl: `http://127.0.0.1:${ollama.port}`, concurrency: 1, upstreamTimeoutMs: 150 });
+    closers.push(proxy.close);
+    const slow = post(proxy.port, '/api/chat', 'slow', 'ask');
+    await until(() => received.length === 1);
+    const next = post(proxy.port, '/api/chat', 'next', 'ask');
+    const r = await slow;
+    expect(r.status).toBe(504);
+    expect(await r.json()).toHaveProperty('error');
+    const n = await next;
+    expect(n.status).toBe(200);
+    expect(await n.json()).toEqual({ echo: 'next' });
+  });
+
+  it('rejects request bodies over the cap with 413 without forwarding', async () => {
+    const received: string[] = [];
+    const ollama = await listen(async (req, res) => {
+      let b = ''; for await (const c of req) b += c;
+      received.push(b);
+      res.end('{}');
+    });
+    const proxy = await startProxy({ port: 0, ollamaUrl: `http://127.0.0.1:${ollama.port}`, maxBodyBytes: 1000 });
+    closers.push(proxy.close);
+    const r = await post(proxy.port, '/api/chat', 'x'.repeat(5000), 'ask');
+    expect(r.status).toBe(413);
+    expect(await r.json()).toHaveProperty('error');
+    expect((await post(proxy.port, '/api/chat', 'x'.repeat(1000), 'ask')).status).toBe(200);
+    expect(received).toEqual(['x'.repeat(1000)]);
+  });
+
+  it('rejects an over-cap chunked body (no content-length) with 413', async () => {
+    let reached = false;
+    const ollama = await listen((_req, res) => { reached = true; res.end('{}'); });
+    const proxy = await startProxy({ port: 0, ollamaUrl: `http://127.0.0.1:${ollama.port}`, maxBodyBytes: 1000 });
+    closers.push(proxy.close);
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'POST', path: '/api/chat' }, (res) => { res.resume(); resolve(res.statusCode!); });
+      req.on('error', reject);
+      for (let i = 0; i < 10; i++) req.write('y'.repeat(500));
+      req.end();
+    });
+    expect(status).toBe(413);
+    expect(reached).toBe(false);
+  });
+
+  it('defaults: 5 minute upstream timeout and 10 MB body cap, overridable from env', () => {
+    expect(proxyOptionsFromEnv({})).toEqual({ port: 8080, ollamaUrl: 'http://ollama:11434', upstreamTimeoutMs: 300_000, maxBodyBytes: 10 * 1024 * 1024 });
+    expect(proxyOptionsFromEnv({ UPSTREAM_TIMEOUT_MS: '1000', PORT: '9' })).toMatchObject({ port: 9, upstreamTimeoutMs: 1000 });
   });
 });

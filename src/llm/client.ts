@@ -17,6 +17,8 @@ export function createLlmClient(cfg: Config, fetchImpl: typeof fetch = fetch): L
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-priority': priority },
       body: JSON.stringify(body),
+      // Never wait forever on a hung proxy/Ollama; queue time in the proxy counts too.
+      signal: AbortSignal.timeout(cfg.llmTimeoutMs),
     });
     if (!res.ok) {
       const detail = (await res.text().catch(() => '')).slice(0, 200);

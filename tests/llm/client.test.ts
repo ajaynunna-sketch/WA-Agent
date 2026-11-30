@@ -18,6 +18,26 @@ function stub(...responses: (() => Response)[]) {
 }
 
 describe('llm client', () => {
+  it('aborts a request that takes longer than LLM_TIMEOUT_MS', async () => {
+    const slowCfg = loadConfig({ LLM_PROXY_URL: 'http://proxy:8080', LLM_TIMEOUT_MS: '50' } as NodeJS.ProcessEnv);
+    let signal: AbortSignal | undefined;
+    const f = ((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      signal = init.signal ?? undefined;
+      init.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+    })) as unknown as typeof fetch;
+    const c = createLlmClient(slowCfg, f);
+    const t0 = Date.now();
+    await expect(c.text({ system: 's', user: 'u', priority: 'ask', size: 'small' })).rejects.toThrow(/timed out|timeout|abort/i);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(signal).toBeDefined();
+    await expect(c.embed(['x'], 'ask')).rejects.toThrow();
+  });
+
+  it('LLM_TIMEOUT_MS defaults to 10 minutes', () => {
+    expect(loadConfig({}).llmTimeoutMs).toBe(600_000);
+    expect(loadConfig({ LLM_TIMEOUT_MS: '1234' }).llmTimeoutMs).toBe(1234);
+  });
+
   it('json validates against schema', async () => {
     const { f, calls } = stub(() => reply('{"a":1}'));
     const c = createLlmClient(cfg, f);

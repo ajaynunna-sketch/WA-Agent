@@ -7,6 +7,8 @@ export interface Config {
   embedModel: string;
   backfillDays: number;
   groupBatchMs: number;
+  /** Each LLM HTTP request (including time queued in the proxy) is aborted after this long. */
+  llmTimeoutMs: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -26,5 +28,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     embedModel: env.EMBED_MODEL || 'nomic-embed-text',
     backfillDays: num('CLASSIFY_BACKFILL_DAYS', 14),
     groupBatchMs: num('GROUP_BATCH_MS', 120000),
+    llmTimeoutMs: num('LLM_TIMEOUT_MS', 600_000),
   };
 }

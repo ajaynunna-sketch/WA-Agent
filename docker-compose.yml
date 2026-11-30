@@ -17,6 +17,7 @@ services:
     environment:
       OLLAMA_URL: http://ollama:11434
       PORT: "8080"
+      UPSTREAM_TIMEOUT_MS: "300000"   # one Ollama request may take at most 5 minutes (then 504)
     networks:
       - llm
       - agents

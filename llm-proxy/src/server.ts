@@ -4,12 +4,49 @@ import type { AddressInfo } from 'node:net';
 const RANK: Record<string, number> = { ask: 0, digest: 1, classify: 2, backfill: 3 };
 const LOWEST = 3;
 
-export interface ProxyOptions { port: number; ollamaUrl: string; concurrency?: number }
+/** The only Ollama endpoints agents may use (no pull / delete / create / generate …). */
+const ALLOWED_PATHS = new Set(['/api/chat', '/api/embed']);
+export const DEFAULT_UPSTREAM_TIMEOUT_MS = 5 * 60_000;
+export const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+export interface ProxyOptions {
+  port: number;
+  ollamaUrl: string;
+  concurrency?: number;
+  /** A forwarded request that takes longer than this gets 504 and frees its slot. */
+  upstreamTimeoutMs?: number;
+  /** Request bodies larger than this get 413. */
+  maxBodyBytes?: number;
+}
+
+export function proxyOptionsFromEnv(env: NodeJS.ProcessEnv): ProxyOptions {
+  const num = (name: string, d: number): number => {
+    const v = env[name];
+    if (v === undefined || v === '') return d;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number, got "${v}"`);
+    return n;
+  };
+  return {
+    port: num('PORT', 8080),
+    ollamaUrl: env.OLLAMA_URL || 'http://ollama:11434',
+    upstreamTimeoutMs: num('UPSTREAM_TIMEOUT_MS', DEFAULT_UPSTREAM_TIMEOUT_MS),
+    maxBodyBytes: num('MAX_BODY_BYTES', DEFAULT_MAX_BODY_BYTES),
+  };
+}
 export interface ProxyHandle { port: number; close(): Promise<void> }
 
 interface Job { rank: number; seq: number; run: () => Promise<void> }
 
-export function startProxy({ port, ollamaUrl, concurrency = 1 }: ProxyOptions): Promise<ProxyHandle> {
+const sendJson = (res: http.ServerResponse, status: number, body: unknown, extra: http.OutgoingHttpHeaders = {}): void => {
+  res.writeHead(status, { 'content-type': 'application/json', ...extra });
+  res.end(JSON.stringify(body));
+};
+
+export function startProxy({
+  port, ollamaUrl, concurrency = 1,
+  upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS, maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
+}: ProxyOptions): Promise<ProxyHandle> {
   const upstream = new URL(ollamaUrl);
   const queue: Job[] = [];
   let active = 0;
@@ -30,6 +67,13 @@ export function startProxy({ port, ollamaUrl, concurrency = 1 }: ProxyOptions): 
 
   const forward = (req: http.IncomingMessage, res: http.ServerResponse, body: Buffer): Promise<void> =>
     new Promise((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
       const headers = { ...req.headers, host: upstream.host, 'content-length': String(body.length) };
       delete headers['transfer-encoding'];
       const out = http.request({
@@ -38,32 +82,57 @@ export function startProxy({ port, ollamaUrl, concurrency = 1 }: ProxyOptions): 
       }, (up) => {
         res.writeHead(up.statusCode ?? 502, up.headers);
         up.pipe(res);
-        up.on('end', resolve);
-        up.on('error', () => { res.destroy(); resolve(); });
-        res.on('close', () => { up.destroy(); resolve(); });
+        up.on('end', done);
+        up.on('error', () => { res.destroy(); done(); });
+        res.on('close', () => { up.destroy(); done(); });
       });
+      // A hung upstream must not hold the only slot forever.
+      const timer = setTimeout(() => {
+        if (settled) return;
+        if (!res.headersSent) sendJson(res, 504, { error: `upstream timed out after ${upstreamTimeoutMs} ms` });
+        else res.destroy();
+        out.destroy();
+        done();
+      }, upstreamTimeoutMs);
       out.on('error', (err) => {
-        if (!res.headersSent) {
-          res.writeHead(502, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: `upstream unreachable: ${err.message}` }));
-        } else res.destroy();
-        resolve();
+        if (settled) return;
+        if (!res.headersSent) sendJson(res, 502, { error: `upstream unreachable: ${err.message}` });
+        else res.destroy();
+        done();
       });
       // abandon upstream work if the client went away while the request was in flight
-      res.on('close', () => { if (!res.writableEnded) out.destroy(); });
+      res.on('close', () => { if (!res.writableEnded) { out.destroy(); done(); } });
       out.end(body);
     });
 
   const server = http.createServer((req, res) => {
-    if (!req.url || !req.url.startsWith('/api/')) {
-      res.writeHead(404, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not found' }));
+    const path = (req.url ?? '').split('?')[0]!;
+    if (!ALLOWED_PATHS.has(path)) {
+      sendJson(res, 404, { error: 'not found' });
+      req.resume();
+      return;
+    }
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > maxBodyBytes) {
+      sendJson(res, 413, { error: `request body over ${maxBodyBytes} bytes` }, { connection: 'close' });
+      req.resume();
       return;
     }
     const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
+    let size = 0;
+    let tooBig = false;
+    req.on('data', (c: Buffer) => {
+      if (tooBig) return;
+      size += c.length;
+      if (size > maxBodyBytes) { tooBig = true; chunks.length = 0; return; }
+      chunks.push(c);
+    });
     req.on('error', () => res.destroy());
     req.on('end', () => {
+      if (tooBig) {
+        sendJson(res, 413, { error: `request body over ${maxBodyBytes} bytes` }, { connection: 'close' });
+        return;
+      }
       const raw = req.headers['x-priority'];
       const rank = RANK[(Array.isArray(raw) ? raw[0] : raw ?? '').toLowerCase()] ?? LOWEST;
       const body = Buffer.concat(chunks);
