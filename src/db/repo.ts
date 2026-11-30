@@ -350,6 +350,25 @@ export function reopenItem(db: Db, id: number): void {
   db.prepare(`UPDATE items SET status = 'open', closed_by = NULL, closed_at = NULL WHERE id = ?`).run(id);
 }
 
+/**
+ * Makes the chats table match the profile's tracked groups exactly: each listed group is upserted and
+ * tracked with its client/purpose; any other tracked chat is untracked and its client/purpose cleared.
+ */
+export function reconcileTrackedChats(db: Db, groups: readonly { jid: string; name: string; client: string; purpose: string }[]): void {
+  db.transaction(() => {
+    const set = db.prepare('UPDATE chats SET tracked = 1, client = ?, purpose = ? WHERE id = ?');
+    for (const g of groups) {
+      upsertChat(db, { id: g.jid, type: 'group', name: g.name || null });
+      set.run(g.client, g.purpose, g.jid);
+    }
+    const keep = groups.map((g) => g.jid);
+    db.prepare(
+      `UPDATE chats SET tracked = 0, client = NULL, purpose = NULL
+       WHERE (tracked = 1 OR client IS NOT NULL OR purpose IS NOT NULL)${keep.length ? ` AND id NOT IN (${keep.map(() => '?').join(',')})` : ''}`,
+    ).run(...keep);
+  })();
+}
+
 /** Exact restore of a chat's tracking columns (unlike setChatTracking, can set NULLs). */
 export function restoreChatTracking(db: Db, id: string, s: { tracked: number; client: string | null; purpose: string | null }): void {
   db.prepare('UPDATE chats SET tracked = ?, client = ?, purpose = ? WHERE id = ?').run(s.tracked, s.client, s.purpose, id);

@@ -16,7 +16,7 @@ import { createInterview } from './onboarding/interview.js';
 import { startDigestScheduler } from './digest/scheduler.js';
 import { createRouter } from './wa/router.js';
 import { isSelfChat, ownIdsFrom } from './wa/events.js';
-import { recordSentByAgent } from './db/repo.js';
+import { reconcileTrackedChats, recordSentByAgent } from './db/repo.js';
 import { createBaileysWa } from './wa/baileys.js';
 
 export const RETRY_INTERVAL_MS = 5 * 60_000;
@@ -66,6 +66,8 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   const now = deps.now ?? Date.now;
   const profilePath = join(cfg.dataDir, 'profile.yaml');
   let profile = loadProfile(profilePath);
+  // profile.trackedGroups is the source of truth (it may be hand-written); the chats table follows it.
+  reconcileTrackedChats(db, profile.trackedGroups);
   const getProfile = (): Profile => profile;
   const setProfile = (p: Profile): void => { profile = p; };
 
@@ -186,6 +188,7 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     if (!existsSync(profilePath)) { log.warn('profile.yaml missing; keeping the current profile'); return; }
     try {
       profile = loadProfile(profilePath);
+      reconcileTrackedChats(db, profile.trackedGroups);
       scheduler.reschedule();
       log.info('profile reloaded');
     } catch (err) {

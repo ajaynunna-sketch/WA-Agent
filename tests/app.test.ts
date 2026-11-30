@@ -18,7 +18,7 @@ import { pino } from 'pino';
 import { openDb } from '../src/db/schema.js';
 import { loadConfig } from '../src/config.js';
 import { ProfileSchema, saveProfile } from '../src/profile/profile.js';
-import { getMessage, insertItem, listItems, setEmbedStatus, upsertMessage } from '../src/db/repo.js';
+import { getChat, getMessage, insertItem, listItems, setChatTracking, setEmbedStatus, upsertChat, upsertMessage } from '../src/db/repo.js';
 import type { WaEvent } from '../src/ingest/normalize.js';
 import { startAppWith, type AppHandle, type ConnectHooks, type WaConnection } from '../src/app.js';
 import { FakeLlm, FakeWa, makeMsg } from './fakes.js';
@@ -224,6 +224,37 @@ describe('app', () => {
     await new Promise((r) => setTimeout(r, 900));
     expect(app.getProfile().about).toBe('v2');
     expect(app.getProfile().digest.times).toEqual(['09:15']);
+  });
+
+  it('hand-written profile.trackedGroups is the source of truth for chat tracking (load and reload)', async () => {
+    const G = '120363000000000001@g.us';
+    const OLD = '120363000000000002@g.us';
+    const s = setup({
+      profile: { onboarding: 'done', trackedGroups: [{ jid: G, name: 'Sharma SEO', client: 'Sharma Traders', purpose: 'seo' }] },
+      watchProfile: true,
+    });
+    // A chat tracked in the db but not in the profile (e.g. an old hand edit) gets untracked.
+    upsertChat(s.db, { id: OLD, type: 'group', name: 'Old' });
+    setChatTracking(s.db, OLD, true, 'Old Client', 'web');
+    app = await s.start();
+    expect(getChat(s.db, G)).toMatchObject({ type: 'group', name: 'Sharma SEO', tracked: 1, client: 'Sharma Traders', purpose: 'seo' });
+    expect(getChat(s.db, OLD)).toMatchObject({ tracked: 0, client: null, purpose: null });
+
+    const m = makeMsg({ chatId: G, chatType: 'group', senderJid: CLIENT, text: 'please send the keyword report', ts: Date.now() });
+    s.emit({ kind: 'message', msg: m });
+    await app.idle();
+    // batched (held for the group window), not skipped as an untracked group would be
+    const st = () => (s.db.prepare('SELECT classify_status s FROM messages WHERE id = ?').get(m.id) as { s: string }).s;
+    expect(st()).toBe('pending');
+
+    const path = join(s.dataDir, 'profile.yaml');
+    saveProfile(path, ProfileSchema.parse({ onboarding: 'done', about: 'no groups' }));
+    await vi.waitFor(() => expect(app!.getProfile().about).toBe('no groups'), { timeout: 3000, interval: 50 });
+    expect(getChat(s.db, G)).toMatchObject({ tracked: 0, client: null, purpose: null });
+    const m2 = makeMsg({ chatId: G, chatType: 'group', senderJid: CLIENT, text: 'another request for you', ts: Date.now() });
+    s.emit({ kind: 'message', msg: m2 });
+    await app.idle();
+    expect((s.db.prepare('SELECT classify_status s FROM messages WHERE id = ?').get(m2.id) as { s: string }).s).toBe('skipped');
   });
 
   it('a digest-settings command reschedules immediately', async () => {
