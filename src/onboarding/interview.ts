@@ -41,7 +41,7 @@ const Schemas = {
   ignore: z.object({ ignore: z.string(), muted: z.array(z.string()).default([]) }),
   questions: z.object({ questions: z.string() }),
   digest: z.object({
-    times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).default([]),
+    times: z.array(z.string()).default([]),
     maxLength: z.enum(['short', 'medium', 'long']).optional(),
   }),
   groups: z.object({
@@ -72,18 +72,24 @@ function mergePeople(p: Profile, label: 'client' | 'team', contacts: { name: str
   return { ...p, people };
 }
 
-/** Use the exact stored client name when the owner's text refers to an existing client. */
+/** Use the exact stored client name when the owner's text names an existing client (case-insensitive, whitespace-collapsed). */
 function resolveClient(p: Profile, raw: string): string {
   const c = name(raw);
   const lc = c.toLowerCase();
-  if (!lc) return c;
-  const clients = p.people.filter((x) => x.label === 'client');
-  const exact = clients.find((x) => x.name.toLowerCase() === lc);
-  if (exact) return exact.name;
-  const partial = clients
-    .filter((x) => { const n = x.name.toLowerCase(); return n.length > 0 && (lc.includes(n) || n.includes(lc)); })
-    .sort((a, b) => b.name.length - a.name.length)[0];
-  return partial ? partial.name : c;
+  const exact = p.people.find((x) => x.label === 'client' && clean(x.name, NAME_MAX).toLowerCase() === lc);
+  return exact && lc ? exact.name : c;
+}
+
+const MAX_DIGEST_TIMES = 6;
+function normalizeTime(raw: string): string | null {
+  const m = raw.trim().match(/^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?$/i);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2] ?? '0');
+  const ap = m[3]?.toLowerCase();
+  if (ap) { if (h < 1 || h > 12) return null; h = (h % 12) + (ap === 'pm' ? 12 : 0); }
+  if (h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
 export function createInterview(deps: InterviewDeps): {
@@ -135,9 +141,9 @@ export function createInterview(deps: InterviewDeps): {
         ? `Tracked groups:\n${p.trackedGroups.map((g) => `- ${g.name} (${g.client}${g.purpose ? `, ${g.purpose}` : ''})`).join('\n')}`
         : 'Tracked groups: none',
     ];
-    commit({ ...p, onboarding: 'done', onboardingStep: QUESTIONS.length });
     await send(lines.join('\n'));
     await send(DONE_LINE);
+    commit({ ...deps.getProfile(), onboarding: 'done', onboardingStep: QUESTIONS.length });
     return 'done';
   }
 
@@ -182,9 +188,17 @@ export function createInterview(deps: InterviewDeps): {
       }
       case 'digest': {
         const r = await call(Schemas.digest);
-        const times = [...new Set(r.times)].sort();
+        const good: string[] = [];
+        const bad: string[] = [];
+        for (const t of r.times) { const n = normalizeTime(t); if (n) good.push(n); else bad.push(clean(t, 20)); }
+        const times = [...new Set(good)].sort();
+        const kept = times.slice(0, MAX_DIGEST_TIMES);
+        const notes: string[] = [];
+        if (bad.length) notes.push(`Ignored times I couldn't read: ${bad.join(', ')}.`);
+        if (times.length > kept.length) notes.push(`I keep at most ${MAX_DIGEST_TIMES} digest times.`);
         return {
-          profile: { ...p, digest: { ...p.digest, times: times.length ? times : p.digest.times, maxLength: r.maxLength ?? p.digest.maxLength } },
+          profile: { ...p, digest: { ...p.digest, times: kept.length ? kept : p.digest.times, maxLength: r.maxLength ?? p.digest.maxLength } },
+          note: notes.join(' ') || undefined,
         };
       }
       case 'groups': return applyGroups(await call(Schemas.groups), p);
@@ -194,16 +208,20 @@ export function createInterview(deps: InterviewDeps): {
   async function applyGroups(r: z.infer<typeof Schemas.groups>, p: Profile): Promise<{ profile: Profile; note?: string }> {
     const gs = (await loadGroups()) ?? [];
     const seen = new Set<number>();
+    const ignored: number[] = [];
     const valid = r.groups.filter((g) => {
-      if (!Number.isInteger(g.index) || g.index < 1 || g.index > gs.length || seen.has(g.index)) return false;
+      if (!Number.isInteger(g.index) || g.index < 1 || g.index > gs.length) { ignored.push(g.index); return false; }
+      if (seen.has(g.index)) return false;
       seen.add(g.index);
       return true;
     });
     if (r.groups.length > 0 && valid.length === 0) throw new Error('no valid group index');
     const chosen = valid.slice(0, MAX_TRACKED_GROUPS);
-    let note: string | undefined = valid.length > MAX_TRACKED_GROUPS
-      ? `You picked ${valid.length} groups; I can track up to ${MAX_TRACKED_GROUPS}, so I tracked the first ${MAX_TRACKED_GROUPS}.`
-      : undefined;
+    const notes: string[] = [];
+    if (ignored.length) notes.push(`Ignored: ${[...new Set(ignored)].join(', ')} (not in the list).`);
+    if (valid.length > MAX_TRACKED_GROUPS) {
+      notes.push(`You picked ${valid.length} groups; I can track up to ${MAX_TRACKED_GROUPS}, so I tracked the first ${MAX_TRACKED_GROUPS}.`);
+    }
     let profile = p;
     for (const c of chosen) {
       const g = gs[c.index - 1]!;
@@ -212,13 +230,13 @@ export function createInterview(deps: InterviewDeps): {
       try {
         profile = trackGroup(profile, { jid: g.id, name: name(g.name), client, purpose });
       } catch (e) {
-        if (e instanceof TrackLimitError) { note = `I can track up to ${MAX_TRACKED_GROUPS} groups, so I stopped there.`; break; }
+        if (e instanceof TrackLimitError) { notes.push(`I can track up to ${MAX_TRACKED_GROUPS} groups, so I stopped there.`); break; }
         throw e;
       }
       upsertChat(db, { id: g.id, type: 'group', name: g.name });
       setChatTracking(db, g.id, true, client, purpose);
     }
-    return { profile, note };
+    return { profile, note: notes.join(' ') || undefined };
   }
 
   return {

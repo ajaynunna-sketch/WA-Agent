@@ -123,4 +123,64 @@ describe('interview', () => {
     expect(s.wa.sent[n - 1]).toBe(DONE);
     expect(loadProfile(s.profilePath).onboarding).toBe('done');
   });
+
+  it('does not fuzzy-match client names', async () => {
+    const s = setup({ onboardingStep: 8, people: [{ name: 'Raj', phone: '+911', label: 'client' }] });
+    s.wa.groups = [{ id: 'a@g.us', name: 'A' }, { id: 'b@g.us', name: 'B' }, { id: 'c@g.us', name: 'C' }];
+    await s.iv.start();
+    s.llm.queueJson({ groups: [{ index: 3, client: 'Rajesh  Kumar', purpose: 'website' }, { index: 9, client: 'x', purpose: 'y' }] });
+    await s.iv.onAnswer('3 Rajesh Kumar website, 9 x');
+    expect(s.profile.trackedGroups[0]!.client).toBe('Rajesh Kumar');
+    expect(s.wa.sent.some((m) => m.includes('Ignored: 9 (not in the list).'))).toBe(true);
+  });
+
+  it('normalizes digest times and reports unreadable ones', async () => {
+    const s = setup({ onboardingStep: 7 });
+    s.wa.groups = [];
+    await s.iv.start();
+    s.llm.queueJson({ times: ['8:00', '8.30 pm', 'noon-ish'] });
+    await s.iv.onAnswer('x');
+    expect(s.profile.digest.times).toEqual(['08:00', '20:30']);
+    expect(s.wa.sent.some((m) => m.includes('noon-ish'))).toBe(true);
+  });
+
+  it('sends nothing after done; failed final send is retried on start', async () => {
+    const s = setup({ onboardingStep: 8 });
+    s.wa.groups = [{ id: 'g@g.us', name: 'G' }];
+    await s.iv.start();
+    s.llm.queueJson({ groups: [] });
+    await s.iv.onAnswer('none');
+    const n = s.wa.sent.length;
+    expect(await s.iv.onAnswer('hello')).toBe('done');
+    await s.iv.start();
+    expect(s.wa.sent).toHaveLength(n);
+
+    const f = setup({ onboardingStep: 9 });
+    const real = f.wa.sendToSelf.bind(f.wa);
+    f.wa.sendToSelf = async () => { throw new Error('down'); };
+    await expect(f.iv.start()).rejects.toThrow();
+    expect(f.profile.onboarding).toBe('pending');
+    f.wa.sendToSelf = real;
+    await f.iv.start();
+    expect(f.profile.onboarding).toBe('done');
+    expect(f.wa.sent.at(-1)).toBe(DONE);
+  });
+
+  it('expected-questions step is idempotent on re-ask', async () => {
+    const s = setup({ onboardingStep: 6, about: 'Agency' });
+    s.wa.groups = [];
+    await s.iv.start();
+    s.llm.queueJson({ questions: 'pending tasks' });
+    await s.iv.onAnswer('a');
+    const once = s.profile.about;
+    commitBack(s);
+    s.llm.queueJson({ questions: 'pending tasks' });
+    await s.iv.onAnswer('a');
+    expect(s.profile.about).toBe(once);
+    expect(once).toBe('Agency Expected questions: pending tasks');
+  });
 });
+
+function commitBack(s: ReturnType<typeof setup>): void {
+  s.deps.setProfile({ ...s.profile, onboardingStep: 6 });
+}
