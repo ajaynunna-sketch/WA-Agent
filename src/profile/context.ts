@@ -1,0 +1,29 @@
+import type { Profile } from './profile.js';
+
+const words = (s: string): Set<string> => new Set(s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+
+export function renderProfileContext(p: Profile, opts: { forText?: string; maxExamples?: number } = {}): string {
+  const max = opts.maxExamples ?? 8;
+  const out: string[] = [];
+  if (p.about) out.push(`About the owner: ${p.about}`);
+  const d = p.definitions;
+  out.push(`Definitions:\n- Lead: ${d.lead || '(not set)'}\n- Urgent: ${d.urgent || '(not set)'}\n- Ignore: ${d.ignore || '(not set)'}`);
+  if (p.people.length) {
+    out.push('People:\n' + p.people.map((x) => `- ${x.name} (${x.label})${x.notes ? `: ${x.notes}` : ''}`).join('\n'));
+  }
+  if (p.trackedGroups.length) {
+    out.push('Tracked groups:\n' + p.trackedGroups.map((g) => `- ${g.name} [client: ${g.client}] ${g.purpose}`).join('\n'));
+  }
+  if (p.rules.length) out.push('Rules:\n' + p.rules.map((r) => `- ${r.text}`).join('\n'));
+  if (max > 0 && p.examples.length) {
+    const q = words(opts.forText ?? '');
+    const scored = p.examples.map((e, i) => {
+      let overlap = 0;
+      for (const w of words(e.excerpt)) if (q.has(w)) overlap++;
+      return { e, i, overlap };
+    });
+    scored.sort((a, b) => (b.overlap > 0 ? 1 : 0) - (a.overlap > 0 ? 1 : 0) || b.overlap - a.overlap || b.i - a.i);
+    out.push('Examples:\n' + scored.slice(0, max).map(({ e }) => `- "${e.excerpt}" => ${e.label}`).join('\n'));
+  }
+  return out.join('\n\n');
+}

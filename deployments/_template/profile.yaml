@@ -1,0 +1,34 @@
+# Per-person profile template. Copy to the deployment volume as /data/profile.yaml.
+onboarding: pending
+trial: true
+paused: false
+onboardingStep: 0
+timezone: Asia/Kolkata
+# about: "One or two lines on who the owner is and what the business does."
+about: ""
+# people:
+#   - name: "Example Person"
+#     phone: "+00 00000-00000"
+#     label: client        # client | lead | vip | team | family | muted | other
+#     notes: "optional"
+people: []
+# trackedGroups:           # max 15, identified by JID
+#   - jid: "0000000000@g.us"
+#     name: "Group name"
+#     client: "Client name"
+#     purpose: "What this group is for"
+trackedGroups: []
+definitions:
+  lead: ""
+  urgent: ""
+  ignore: ""
+# muted:
+#   - "0000000000@g.us"
+muted: []
+digest:
+  times: ["08:30", "20:30"]
+  maxLength: medium        # short | medium | long
+  tone: "concise and friendly"
+staleAfterDays: 7
+rules: []
+examples: []
