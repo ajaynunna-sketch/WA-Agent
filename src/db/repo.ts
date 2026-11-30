@@ -157,13 +157,15 @@ export function insertItem(db: Db, i: Omit<Item, 'id' | 'closedAt' | 'closedBy' 
 
 export function listItems(
   db: Db,
-  f: { status?: Item['status']; chatIds?: string[]; kind?: ItemKind; since?: number } = {},
+  f: { status?: Item['status']; chatIds?: string[]; kind?: ItemKind; since?: number; openedBefore?: number; openedAtOrBefore?: number } = {},
 ): Item[] {
   const where: string[] = [];
   const args: unknown[] = [];
   if (f.status) { where.push('status = ?'); args.push(f.status); }
   if (f.kind) { where.push('kind = ?'); args.push(f.kind); }
   if (f.since !== undefined) { where.push('opened_at >= ?'); args.push(f.since); }
+  if (f.openedBefore !== undefined) { where.push('opened_at < ?'); args.push(f.openedBefore); }
+  if (f.openedAtOrBefore !== undefined) { where.push('opened_at <= ?'); args.push(f.openedAtOrBefore); }
   if (f.chatIds) {
     if (f.chatIds.length === 0) return [];
     where.push(`chat_id IN (${f.chatIds.map(() => '?').join(',')})`);
@@ -171,6 +173,10 @@ export function listItems(
   }
   const sql = `SELECT * FROM items ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY opened_at, id`;
   return (db.prepare(sql).all(...args) as Row[]).map(toItem);
+}
+
+export function hasItemForMessage(db: Db, sourceMessageId: string, kind: ItemKind): boolean {
+  return db.prepare('SELECT 1 FROM items WHERE source_message_id = ? AND kind = ?').get(sourceMessageId, kind) !== undefined;
 }
 
 export function closeItem(db: Db, id: number, closedBy: NonNullable<Item['closedBy']>, at: number): void {

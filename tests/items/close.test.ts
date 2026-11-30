@@ -9,7 +9,7 @@ const CHAT = '933333333333@s.whatsapp.net';
 function setup() {
   const db = openDb(':memory:');
   const llm = new FakeLlm();
-  const profile = ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '99999 00001', label: 'team' }] });
+  const profile = ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '+91 99999 00001', label: 'team' }] });
   const src = makeMsg({ chatId: CHAT, senderJid: CHAT }); upsertMessage(db, src);
   const id = insertItem(db, { chatId: CHAT, sourceMessageId: src.id, kind: 'request', summary: 'Send quote', openedAt: src.ts });
   return { db, llm, profile, id };
@@ -49,5 +49,19 @@ describe('classifyOwnMessage', () => {
     const e = listOpenExpectations(db, CHAT);
     expect(e).toHaveLength(1);
     expect(e[0]).toMatchObject({ summary: 'Address confirmation', sourceMessageId: m.id, createdAt: m.ts });
+  });
+  it('does not close items opened after the message', async () => {
+    const { db, llm, profile, id } = setup();
+    const m = makeMsg({ chatId: CHAT, fromMe: true, ts: 1 });
+    llm.queueJson({ expectsReply: false, summary: '', addressesItemIds: [id] });
+    await classifyOwnMessage({ db, llm, profile }, m);
+    expect(listItems(db)[0]!.status).toBe('open');
+    expect(llm.calls[0]!.user).not.toContain('Send quote');
+  });
+  it('skips non-owner non-team senders without calling the LLM', async () => {
+    const { db, llm, profile } = setup();
+    const m = makeMsg({ chatId: CHAT, fromMe: false, senderJid: CHAT });
+    await classifyOwnMessage({ db, llm, profile }, m);
+    expect(llm.calls).toHaveLength(0);
   });
 });

@@ -4,7 +4,7 @@ import type { LlmClient, NormalizedMessage, Priority } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
 import {
-  closeExpectation, getChat, insertItem, listItems, listOpenExpectations, markItemStale, setClassifyStatus,
+  closeExpectation, getChat, hasItemForMessage, insertItem, listItems, listOpenExpectations, markItemStale, setClassifyStatus,
 } from '../db/repo.js';
 import { buildClassifyPrompt } from '../llm/prompts.js';
 
@@ -36,6 +36,7 @@ export async function classifyBatch(deps: ItemDeps, msgs: NormalizedMessage[], p
       const m = byId.get(r.messageId);
       if (!m || seen.has(m.id)) continue;
       seen.add(m.id);
+      if ((r.kind === 'request' || r.kind === 'lead' || r.kind === 'expected_reply') && hasItemForMessage(db, m.id, r.kind)) continue; // retry/reprocess: already recorded
       if (r.kind === 'request' || r.kind === 'lead') {
         insertItem(db, { chatId: m.chatId, sourceMessageId: m.id, kind: r.kind, summary: r.summary, openedAt: m.ts });
       } else if (r.kind === 'expected_reply') {
@@ -55,7 +56,7 @@ export async function classifyBatch(deps: ItemDeps, msgs: NormalizedMessage[], p
 
 export function expireStale(db: Db, profile: Profile, now: number): number {
   const cutoff = now - profile.staleAfterDays * DAY_MS;
-  const stale = listItems(db, { status: 'open' }).filter((i) => i.openedAt < cutoff);
+  const stale = listItems(db, { status: 'open', openedBefore: cutoff });
   for (const i of stale) markItemStale(db, i.id, now);
   return stale.length;
 }

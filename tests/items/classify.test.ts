@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, addRule } from '../../src/profile/profile.js';
-import { upsertMessage, setChatTracking, listItems, getMessage, insertExpectation, listOpenExpectations } from '../../src/db/repo.js';
+import { upsertMessage, setChatTracking, listItems, getMessage, insertExpectation, listOpenExpectations, setClassifyStatus } from '../../src/db/repo.js';
 import { classifyBatch, expireStale, isTeam } from '../../src/items/classify.js';
 import { FakeLlm, makeMsg } from '../fakes.js';
 
@@ -85,6 +85,26 @@ describe('classifyBatch', () => {
     expect(llm.calls[0]!.system).toContain('Pricing questions are always leads');
     expect(llm.calls[0]!.user).toContain('team');
     expect(getMessage(db, m.id)).toBeTruthy();
+  });
+});
+
+describe('classifyBatch robustness', () => {
+  it('reprocessing the same batch yields one item', async () => {
+    const { db, llm, profile } = setup();
+    const m = makeMsg(); upsertMessage(db, m);
+    for (let i = 0; i < 2; i++) llm.queueJson({ results: [{ messageId: m.id, kind: 'request', summary: 'x' }] });
+    await classifyBatch({ db, llm, profile }, [m], 'classify');
+    await classifyBatch({ db, llm, profile }, [m], 'classify');
+    expect(listItems(db)).toHaveLength(1);
+  });
+  it('LLM failure leaves no items and status unchanged', async () => {
+    const { db, llm, profile } = setup();
+    const m = makeMsg(); upsertMessage(db, m);
+    setClassifyStatus(db, m.id, 'pending');
+    llm.failNext(new Error('boom'));
+    await expect(classifyBatch({ db, llm, profile }, [m], 'classify')).rejects.toThrow('boom');
+    expect(listItems(db)).toHaveLength(0);
+    expect((db.prepare('SELECT classify_status s FROM messages WHERE id=?').get(m.id) as { s: string }).s).toBe('pending');
   });
 });
 
