@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import makeWASocket, {
-  Browsers, DisconnectReason, jidNormalizedUser, useMultiFileAuthState,
-  type AuthenticationState, type UserFacingSocketConfig, type WASocket,
+  Browsers, DisconnectReason, generateMessageIDV2, jidNormalizedUser, useMultiFileAuthState,
+  type AuthenticationState, type proto, type UserFacingSocketConfig, type WASocket,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import type { Logger } from 'pino';
@@ -29,7 +29,45 @@ export function nextBackoff(prev: number): number {
   return prev <= 0 ? MIN_BACKOFF : Math.min(prev * 2, MAX_BACKOFF);
 }
 
-export function socketOptions(auth: AuthenticationState, logger: UserFacingSocketConfig['logger']): UserFacingSocketConfig {
+/** What to do when the connection closes with a given status code. */
+export type DisconnectAction = { kind: 'reconnect' } | { kind: 'exit'; exitCode: number; message: string };
+
+export function disconnectAction(statusCode: number | undefined): DisconnectAction {
+  switch (statusCode) {
+    case DisconnectReason.loggedOut:
+      return { kind: 'exit', exitCode: 2, message: 'LOGGED OUT — re-link required' };
+    case DisconnectReason.connectionReplaced:
+      return { kind: 'exit', exitCode: 3, message: 'Another instance is using this WhatsApp link' };
+    case DisconnectReason.badSession:
+      return { kind: 'exit', exitCode: 3, message: 'Bad WhatsApp session — re-link required' };
+    case DisconnectReason.multideviceMismatch:
+      return { kind: 'exit', exitCode: 3, message: 'WhatsApp multi-device mismatch — re-link required' };
+    default:
+      return { kind: 'reconnect' };
+  }
+}
+
+/** Bounded LRU of messages we sent, so Baileys can answer the phone's retry requests. */
+export class SentMessageCache {
+  private map = new Map<string, proto.IMessage>();
+  constructor(private readonly max = SENT_MEMORY) {}
+  set(id: string, msg: proto.IMessage): void {
+    this.map.delete(id);
+    this.map.set(id, msg);
+    if (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
+  }
+  get(id: string | null | undefined): proto.IMessage | undefined {
+    if (!id) return undefined;
+    const m = this.map.get(id);
+    if (m) { this.map.delete(id); this.map.set(id, m); }
+    return m;
+  }
+  get size(): number { return this.map.size; }
+}
+
+export function socketOptions(
+  auth: AuthenticationState, logger: UserFacingSocketConfig['logger'], cache: SentMessageCache = new SentMessageCache(),
+): UserFacingSocketConfig {
   return {
     auth,
     logger,
@@ -38,12 +76,21 @@ export function socketOptions(auth: AuthenticationState, logger: UserFacingSocke
     syncFullHistory: false,
     printQRInTerminal: false,
     generateHighQualityLinkPreview: false,
-    getMessage: async () => undefined,
+    getMessage: async (key) => cache.get(key.id),
   };
 }
 
-/** The WaPort over whichever socket is current. `sent` remembers ids we sent so their echoes are dropped. */
-export function selfPort(getSock: () => SockLike | null, own: OwnIds, sent: Set<string>): SelfPort {
+export interface SelfPortHooks {
+  /** Called with the pre-generated id BEFORE the message is sent (e.g. recordSentByAgent), closing the echo race. */
+  beforeSend?: (id: string) => void;
+  cache?: SentMessageCache;
+}
+
+/**
+ * The WaPort over whichever socket is current. `sent` remembers ids we sent so their echoes are
+ * dropped; ids are generated and registered before sending.
+ */
+export function selfPort(getSock: () => SockLike | null, own: OwnIds, sent: Set<string>, hooks: SelfPortHooks = {}): SelfPort {
   return {
     ownJid: own.jid,
     get ownLid() { return own.lid; }, // the LID can arrive after the first connection
@@ -52,11 +99,12 @@ export function selfPort(getSock: () => SockLike | null, own: OwnIds, sent: Set<
       if (!sock?.user?.id) throw new Error('WhatsApp not connected');
       const self = jidNormalizedUser(sock.user.id);
       if (self !== own.jid) throw new Error('refusing to send: logged-in account changed');
-      const res = await sock.sendMessage(self, { text });
-      const id = res?.key?.id;
-      if (!id) throw new Error('send returned no message id');
+      const id = generateMessageIDV2(sock.user.id);
       sent.add(id);
       if (sent.size > SENT_MEMORY) sent.delete(sent.values().next().value!);
+      hooks.beforeSend?.(id);
+      const res = await sock.sendMessage(self, { text }, { messageId: id });
+      if (res?.message) hooks.cache?.set(id, res.message);
       return id;
     },
     async listGroups() {
@@ -71,8 +119,13 @@ export function selfPort(getSock: () => SockLike | null, own: OwnIds, sent: Set<
 export interface BaileysOptions {
   logger: Logger;
   onHistorySet?: () => void;
-  /** Called on DisconnectReason.loggedOut; defaults to logging and exiting with code 2. */
-  onLoggedOut?: () => void;
+  /** Called with each outgoing message id before it is sent (the app records it as sent-by-agent). */
+  onBeforeSend?: (id: string) => void;
+  /**
+   * Called when the session cannot continue (logged out: 2; replaced / bad session / mismatch: 3).
+   * Defaults to logging fatal and exiting with that code.
+   */
+  onFatal?: (exitCode: number, message: string) => void;
 }
 
 /** Connects (showing a QR code if needed) and resolves once the first connection is open. */
@@ -84,15 +137,22 @@ export async function createBaileysWa(
   const { state, saveCreds } = await useMultiFileAuthState(join(cfg.dataDir, 'auth'));
   const names = new GroupNames();
   const sentIds = new Set<string>();
+  const sentCache = new SentMessageCache();
   let sock: WASocket | null = null;
   let own: OwnIds | null = null;
   let backoff = 0;
   let closed = false;
   let retryTimer: NodeJS.Timeout | null = null;
-  const onLoggedOut = opts.onLoggedOut ?? ((): void => {
-    log.fatal('LOGGED OUT — re-link required');
-    process.exit(2);
-  });
+  // Credential saves are chained so they never overlap; close() and fatal exits wait for them.
+  let credsChain: Promise<void> = Promise.resolve();
+  const queueSaveCreds = (): void => {
+    credsChain = credsChain.then(saveCreds).catch((err) => log.error({ err }, 'saving WhatsApp credentials failed'));
+  };
+  const fatal = (exitCode: number, message: string): void => {
+    if (opts.onFatal) { opts.onFatal(exitCode, message); return; }
+    log.fatal(message);
+    void credsChain.finally(() => process.exit(exitCode));
+  };
 
   let resolveOpen!: (o: OwnIds) => void;
   const opened = new Promise<OwnIds>((r) => { resolveOpen = r; });
@@ -113,9 +173,9 @@ export async function createBaileysWa(
   }
 
   function connect(): void {
-    const s = makeWASocket(socketOptions(state, baileysLogger));
+    const s = makeWASocket(socketOptions(state, baileysLogger, sentCache));
     sock = s;
-    s.ev.on('creds.update', () => { void saveCreds(); });
+    s.ev.on('creds.update', queueSaveCreds);
     s.ev.on('connection.update', (u) => {
       if (u.qr) {
         log.info('scan this QR code with WhatsApp > Linked devices');
@@ -135,8 +195,9 @@ export async function createBaileysWa(
       if (u.connection === 'close') {
         if (sock === s) sock = null;
         const code = (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
-        if (code === DisconnectReason.loggedOut) { onLoggedOut(); return; }
         if (closed) return;
+        const action = disconnectAction(code);
+        if (action.kind === 'exit') { closed = true; fatal(action.exitCode, action.message); return; }
         backoff = nextBackoff(backoff);
         log.warn({ code, retryInMs: backoff }, 'connection closed, reconnecting');
         retryTimer = setTimeout(connect, backoff);
@@ -165,13 +226,14 @@ export async function createBaileysWa(
 
   connect();
   const ownIds = await opened;
-  const port = selfPort(() => sock, ownIds, sentIds);
+  const port = selfPort(() => sock, ownIds, sentIds, { beforeSend: opts.onBeforeSend, cache: sentCache });
   return Object.assign(port, {
     async close(): Promise<void> {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
       sock?.end(undefined);
       sock = null;
+      await credsChain;
     },
   });
 }

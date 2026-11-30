@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { nextBackoff, selfPort, socketOptions } from '../../src/wa/baileys.js';
+import { DisconnectReason } from '@whiskeysockets/baileys';
+import { SentMessageCache, disconnectAction, nextBackoff, selfPort, socketOptions } from '../../src/wa/baileys.js';
 
 function fakeSock(user: { id: string; lid?: string } | undefined = { id: '910000000000:5@s.whatsapp.net', lid: '123456789:5@lid' }) {
   return {
     user,
-    sendMessage: vi.fn(async (_jid: string, _c: { text: string }) => ({ key: { id: 'OUT1' } })),
+    sendMessage: vi.fn(async (_jid: string, c: { text: string }, o?: { messageId?: string }) =>
+      ({ key: { id: o?.messageId ?? 'SERVER-ID' }, message: { conversation: c.text } })),
     groupFetchAllParticipating: vi.fn(async () => ({
       'g1@g.us': { id: 'g1@g.us', subject: 'Sharma Website' },
       'g2@g.us': { id: 'g2@g.us', subject: '' },
@@ -13,16 +15,26 @@ function fakeSock(user: { id: string; lid?: string } | undefined = { id: '910000
 }
 
 describe('selfPort', () => {
-  it('sends only to the phone JID of the logged-in user', async () => {
+  it('sends only to the phone JID of the logged-in user, with a pre-registered id', async () => {
     const sock = fakeSock();
     const sent = new Set<string>();
-    const port = selfPort(() => sock as never, { jid: '910000000000@s.whatsapp.net', lid: '123456789@lid' }, sent);
+    const order: string[] = [];
+    const cache = new SentMessageCache();
+    const beforeSend = vi.fn((id: string) => { order.push(`pre:${id}`); expect(sent.has(id)).toBe(true); });
+    sock.sendMessage.mockImplementationOnce(async (_j, c, o) => {
+      order.push(`send:${o?.messageId}`);
+      return { key: { id: o!.messageId! }, message: { conversation: c.text } };
+    });
+    const port = selfPort(() => sock as never, { jid: '910000000000@s.whatsapp.net', lid: '123456789@lid' }, sent, { beforeSend, cache });
     expect(port.ownJid).toBe('910000000000@s.whatsapp.net');
     expect(port.ownLid).toBe('123456789@lid');
-    expect(await port.sendToSelf('hi')).toBe('OUT1');
+    const id = await port.sendToSelf('hi');
+    expect(id).toMatch(/^[0-9A-F]{10,}$/);
+    expect(order).toEqual([`pre:${id}`, `send:${id}`]);
     expect(sock.sendMessage).toHaveBeenCalledTimes(1);
-    expect(sock.sendMessage).toHaveBeenCalledWith('910000000000@s.whatsapp.net', { text: 'hi' });
-    expect(sent.has('OUT1')).toBe(true);
+    expect(sock.sendMessage).toHaveBeenCalledWith('910000000000@s.whatsapp.net', { text: 'hi' }, { messageId: id });
+    expect(sent.has(id)).toBe(true);
+    expect(cache.get(id)).toEqual({ conversation: 'hi' });
   });
 
   it('exposes no other send method', () => {
@@ -56,7 +68,40 @@ describe('nextBackoff', () => {
   });
 });
 
+describe('disconnectAction', () => {
+  it('exits on logout (2) and on replaced / bad session / mismatch (3); reconnects otherwise', () => {
+    expect(disconnectAction(DisconnectReason.loggedOut)).toEqual({ kind: 'exit', exitCode: 2, message: 'LOGGED OUT — re-link required' });
+    expect(disconnectAction(DisconnectReason.connectionReplaced)).toEqual({ kind: 'exit', exitCode: 3, message: 'Another instance is using this WhatsApp link' });
+    expect(disconnectAction(DisconnectReason.badSession)).toMatchObject({ kind: 'exit', exitCode: 3 });
+    expect(disconnectAction(DisconnectReason.multideviceMismatch)).toMatchObject({ kind: 'exit', exitCode: 3 });
+    for (const c of [DisconnectReason.restartRequired, DisconnectReason.connectionLost, DisconnectReason.connectionClosed, undefined]) {
+      expect(disconnectAction(c)).toEqual({ kind: 'reconnect' });
+    }
+  });
+});
+
+describe('SentMessageCache', () => {
+  it('keeps the 200 most recently used messages', () => {
+    const c = new SentMessageCache();
+    for (let i = 0; i < 200; i++) c.set(`m${i}`, { conversation: `t${i}` });
+    expect(c.get('m0')).toEqual({ conversation: 't0' }); // touch m0 so m1 is now oldest
+    c.set('m200', { conversation: 't200' });
+    expect(c.size).toBe(200);
+    expect(c.get('m1')).toBeUndefined();
+    expect(c.get('m0')).toBeDefined();
+    expect(c.get(undefined)).toBeUndefined();
+  });
+});
+
 describe('socketOptions', () => {
+  it('getMessage serves sent messages from the cache for retries', async () => {
+    const cache = new SentMessageCache();
+    cache.set('A1', { conversation: 'hello' });
+    const o = socketOptions({} as never, {} as never, cache);
+    expect(await o.getMessage!({ id: 'A1' })).toEqual({ conversation: 'hello' });
+    expect(await o.getMessage!({ id: 'nope' })).toBeUndefined();
+  });
+
   it('never announces presence and does not request full history', () => {
     const o = socketOptions({} as never, {} as never);
     expect(o.markOnlineOnConnect).toBe(false);

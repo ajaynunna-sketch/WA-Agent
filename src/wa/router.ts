@@ -31,6 +31,8 @@ export interface Router {
   onSelfChatMessage(m: NormalizedMessage): Promise<void>;
   /** Send to the owner's self-chat and remember the id so the echo is ignored. */
   send(text: string): Promise<string>;
+  /** Run `fn` on the same serial queue as message handling (e.g. a profile reload). */
+  runExclusive(fn: () => void | Promise<void>): Promise<void>;
   /** Resolves when everything queued so far has been handled. */
   idle(): Promise<void>;
 }
@@ -103,6 +105,7 @@ export function createRouter(deps: RouterDeps): Router {
     }),
     onSelfChatMessage: (m) => enqueue(() => handle(m)),
     send,
+    runExclusive: (fn) => enqueue(async () => { await fn(); }),
     idle: () => chain,
   };
 }

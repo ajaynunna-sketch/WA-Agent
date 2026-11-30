@@ -20,7 +20,7 @@ import { loadConfig } from '../src/config.js';
 import { ProfileSchema, saveProfile } from '../src/profile/profile.js';
 import { getMessage, insertItem, listItems, setEmbedStatus, upsertMessage } from '../src/db/repo.js';
 import type { WaEvent } from '../src/ingest/normalize.js';
-import { startAppWith, type AppHandle, type WaConnection } from '../src/app.js';
+import { startAppWith, type AppHandle, type ConnectHooks, type WaConnection } from '../src/app.js';
 import { FakeLlm, FakeWa, makeMsg } from './fakes.js';
 
 const OWN = '910000000000@s.whatsapp.net';
@@ -42,18 +42,19 @@ function setup(opts: { profile?: Record<string, unknown>; now?: () => number; wa
   const wa = new FakeConn();
   const sendSpy = vi.spyOn(wa, 'sendToSelf');
   let emit!: (e: WaEvent) => void;
-  let historySet!: () => void;
+  let hooks!: ConnectHooks;
   const logger = pino({ level: 'silent' });
   const start = (): Promise<AppHandle> => startAppWith({
     cfg, db, llm, logger, now: opts.now, watchProfile: opts.watchProfile ?? false,
-    connectWa: async (onEvent, hooks) => { emit = onEvent; historySet = hooks.onHistorySet; return wa; },
+    connectWa: async (onEvent, h) => { emit = onEvent; hooks = h; return wa; },
   });
   return {
     dataDir, cfg, db, llm, wa, sendSpy, start,
     emit: (e: WaEvent) => emit(e),
-    historySet: () => historySet(),
-    self: (text: string, extra: Record<string, unknown> = {}) =>
-      emit({ kind: 'message', msg: makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text, ts: Date.now(), ...extra }) }),
+    historySet: () => hooks.onHistorySet(),
+    beforeSend: (id: string) => hooks.onBeforeSend(id),
+    self: (text: string, extra: Record<string, unknown> = {}, source?: 'live' | 'offline' | 'history') =>
+      emit({ kind: 'message', source, msg: makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text, ts: Date.now(), ...extra }) }),
   };
 }
 
@@ -133,11 +134,42 @@ describe('app', () => {
   it('self-chat history is neither answered nor stored', async () => {
     const s = setup({ profile: { onboarding: 'done' } });
     app = await s.start();
-    s.self('old question', { isHistory: true, id: 'H1' });
+    s.self('old question', { isHistory: true, id: 'H1' }, 'history');
+    s.self('old question', { isHistory: true, id: 'H2' }); // no source: treated as history
     await app.idle();
     expect(s.wa.sent).toHaveLength(0);
     expect(s.llm.calls).toHaveLength(0);
     expect(getMessage(s.db, 'H1')).toBeUndefined();
+  });
+
+  it('answers a recent self-chat command delivered from the offline queue (upsert append)', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    s.llm.queueJson({ type: 'pause' });
+    s.self('pause', { isHistory: true, id: 'OFF1', ts: Date.now() - 5 * 60_000 }, 'offline');
+    await app.idle();
+    expect(s.wa.sent).toEqual(['Paused. Say "resume" to start again.']);
+    expect(getMessage(s.db, 'OFF1')).toBeUndefined();
+  });
+
+  it('ignores the offline echo of a pre-registered agent message id', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    s.beforeSend('PRE1'); // what the adapter does before every send
+    s.self('🧪 Trial digest — …', { isHistory: true, id: 'PRE1' }, 'offline');
+    s.self('🧪 Trial digest — …', { id: 'PRE1' }, 'live');
+    await app.idle();
+    expect(s.wa.sent).toHaveLength(0);
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('ignores offline self-chat messages older than an hour', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    s.self('digest now', { isHistory: true, id: 'OLD1', ts: Date.now() - 2 * 3600_000 }, 'offline');
+    await app.idle();
+    expect(s.wa.sent).toHaveLength(0);
+    expect(s.llm.calls).toHaveLength(0);
   });
 
   it('does not start the interview when onboarding is done', async () => {

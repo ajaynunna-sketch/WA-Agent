@@ -129,6 +129,21 @@ describe('router', () => {
     expect(s.wa.sent).toEqual(['one', 'two']);
   });
 
+  it('runExclusive shares the serial queue with message handling', async () => {
+    const s = setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const events: string[] = [];
+    s.answerQuestion.mockImplementation(async (q: string) => { events.push(`begin:${q}`); await gate; events.push(`end:${q}`); return q; });
+    const p1 = s.router.onSelfChatMessage(selfMsg('one'));
+    const p2 = s.router.runExclusive(() => { events.push('reload'); });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toEqual(['begin:one']);
+    release();
+    await Promise.all([p1, p2]);
+    expect(events).toEqual(['begin:one', 'end:one', 'reload']);
+  });
+
   it('replies with an apology when handling fails, and keeps going', async () => {
     const s = setup();
     s.answerQuestion.mockRejectedValueOnce(new Error('llm down'));

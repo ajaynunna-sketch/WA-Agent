@@ -1,8 +1,15 @@
 import type { proto } from '@whiskeysockets/baileys';
 import type { MediaType, NormalizedMessage } from '../types.js';
 
+export type MessageSource = 'live' | 'offline' | 'history';
+
 export type WaEvent =
-  | { kind: 'message'; msg: NormalizedMessage }
+  /**
+   * `source` (set by the WhatsApp adapter): `live` = upsert notify, `offline` = upsert append (also
+   * offline-queue deliveries after a reconnect), `history` = messaging-history.set. `msg.isHistory`
+   * is true for both `offline` and `history`, which is what the pipeline wants.
+   */
+  | { kind: 'message'; msg: NormalizedMessage; source?: MessageSource }
   | { kind: 'delete'; id: string }
   | { kind: 'edit'; id: string; text: string }
   | { kind: 'ignore' };

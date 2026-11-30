@@ -74,6 +74,13 @@ describe('handleUpsert', () => {
     expect(hist[0]!.kind === 'message' && hist[0]!.msg.isHistory).toBe(true);
   });
 
+  it('tags the source: notify is live, append is offline', () => {
+    const live = handleUpsert({ type: 'notify', messages: [fx('text')] }, OWN, new GroupNames());
+    const off = handleUpsert({ type: 'append', messages: [fx('text')] }, OWN, new GroupNames());
+    expect(live[0]).toMatchObject({ kind: 'message', source: 'live' });
+    expect(off[0]).toMatchObject({ kind: 'message', source: 'offline' });
+  });
+
   it('unknown group name is null', () => {
     const e = handleUpsert({ type: 'notify', messages: [fx('group-text')] }, OWN, new GroupNames());
     expect(e[0]!.kind === 'message' && e[0]!.msg.chatName).toBeNull();
@@ -101,7 +108,7 @@ describe('handleHistorySet', () => {
       OWN, names,
     );
     expect(out).toHaveLength(2);
-    expect(out.every((e) => e.kind === 'message' && e.msg.isHistory)).toBe(true);
+    expect(out.every((e) => e.kind === 'message' && e.msg.isHistory && e.source === 'history')).toBe(true);
     expect(out[1]!.kind === 'message' && out[1]!.msg.chatName).toBe('Sharma Website');
     expect(names.has('910000000001@s.whatsapp.net')).toBe(false);
   });

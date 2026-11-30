@@ -16,11 +16,14 @@ import { createInterview } from './onboarding/interview.js';
 import { startDigestScheduler } from './digest/scheduler.js';
 import { createRouter } from './wa/router.js';
 import { isSelfChat, ownIdsFrom } from './wa/events.js';
+import { recordSentByAgent } from './db/repo.js';
 import { createBaileysWa } from './wa/baileys.js';
 
 export const RETRY_INTERVAL_MS = 5 * 60_000;
 export const EXPIRE_INTERVAL_MS = 60 * 60_000;
 export const CATCH_UP_QUIET_MS = 10 * 60_000;
+/** Offline-queue self-chat messages older than this are not answered after a reconnect. */
+export const OFFLINE_SELF_MAX_AGE_MS = 60 * 60_000;
 const PROFILE_DEBOUNCE_MS = 500;
 
 /** A connected WhatsApp port. Its only send is `sendToSelf`. */
@@ -34,11 +37,19 @@ export interface AppDeps {
   db: Db;
   llm: LlmClient;
   logger: Logger;
-  /** Connects to WhatsApp; `onEvent` receives normalized events, `hooks.onHistorySet` every history-sync batch. */
-  connectWa(onEvent: (e: WaEvent) => void, hooks: { onHistorySet(): void }): Promise<WaConnection>;
+  /**
+   * Connects to WhatsApp; `onEvent` receives normalized events, `hooks.onHistorySet` every history-sync
+   * batch, and `hooks.onBeforeSend` each outgoing message id before it is sent.
+   */
+  connectWa(onEvent: (e: WaEvent) => void, hooks: ConnectHooks): Promise<WaConnection>;
   now?: () => number;
   /** Watch `<dataDir>/profile.yaml` for edits (default true). */
   watchProfile?: boolean;
+}
+
+export interface ConnectHooks {
+  onHistorySet(): void;
+  onBeforeSend(id: string): void;
 }
 
 export interface AppHandle {
@@ -73,7 +84,11 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   let conn: WaConnection | null = null;
   const early: WaEvent[] = [];
   let dispatch: (e: WaEvent) => void = (e) => { early.push(e); };
-  conn = await deps.connectWa((e) => dispatch(e), { onHistorySet: () => { lastHistoryAt = now(); } });
+  conn = await deps.connectWa((e) => dispatch(e), {
+    onHistorySet: () => { lastHistoryAt = now(); },
+    // Recorded before the send so the echo can never beat it.
+    onBeforeSend: (id) => recordSentByAgent(db, id),
+  });
   const wa = conn;
 
   // Every agent send goes through here: the real port's sendToSelf, remembering the text for the command parser.
@@ -116,8 +131,16 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     if (e.kind === 'message') {
       const own = ownIdsFrom({ id: wa.ownJid, lid: wa.ownLid ?? null });
       if (isSelfChat(e.msg.chatId, own)) {
-        // Self-chat goes to the router only: never stored, never classified. History is never answered.
-        if (!e.msg.isHistory) track(router.onSelfChatMessage(e.msg));
+        // Self-chat goes to the router only: never stored, never classified. Synced history is never
+        // answered; offline-queue deliveries (typed while we were down) are, if under an hour old.
+        const source = e.source ?? (e.msg.isHistory ? 'history' : 'live');
+        if (source === 'history') return;
+        if (source === 'offline') {
+          if (e.msg.ts < now() - OFFLINE_SELF_MAX_AGE_MS) return;
+          track(router.onSelfChatMessage({ ...e.msg, isHistory: false }));
+          return;
+        }
+        track(router.onSelfChatMessage(e.msg));
         return;
       }
       if (e.msg.isHistory) {
@@ -151,8 +174,12 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   // ---- profile file watcher (debounced; keeps the old profile if the new file is invalid) ----
   let watcher: FSWatcher | null = null;
   let reloadTimer: NodeJS.Timeout | null = null;
+  // Runs on the router's serial queue so a hand edit never interleaves with a command's profile write.
   const reload = (): void => {
     reloadTimer = null;
+    track(router.runExclusive(reloadNow));
+  };
+  const reloadNow = (): void => {
     if (!existsSync(profilePath)) { log.warn('profile.yaml missing; keeping the current profile'); return; }
     try {
       profile = loadProfile(profilePath);
@@ -207,7 +234,9 @@ export async function startApp(cfg: Config): Promise<void> {
   const llm = createLlmClient(cfg);
   const app = await startAppWith({
     cfg, db, llm, logger,
-    connectWa: (onEvent, hooks) => createBaileysWa(cfg, onEvent, { logger, onHistorySet: hooks.onHistorySet }),
+    connectWa: (onEvent, hooks) => createBaileysWa(cfg, onEvent, {
+      logger, onHistorySet: hooks.onHistorySet, onBeforeSend: hooks.onBeforeSend,
+    }),
   });
   logger.info('whatsapp agent running');
   const shutdown = (signal: string): void => {
