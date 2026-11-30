@@ -235,3 +235,7 @@ export function lastDigest(db: Db): Digest | undefined {
     }
   );
 }
+
+export function markItemStale(db: Db, id: number, at: number): void {
+  db.prepare(`UPDATE items SET status = 'stale', closed_by = 'auto_expire', closed_at = ? WHERE id = ? AND status = 'open'`).run(at, id);
+}
