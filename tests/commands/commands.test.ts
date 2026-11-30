@@ -83,10 +83,55 @@ describe('executeCommand', () => {
     const s = setup({ people: [{ name: 'Old', phone: '9876543210', label: 'other' }] });
     const r = await run(s, { type: 'tag', phone: '+91 98765 43210', name: 'Sharma\n  Traders', label: 'client' });
     expect(r).toMatch(/^Done: .*\. Reply "undo" to revert\.$/);
-    expect(s.profile.people).toEqual([{ name: 'Sharma Traders', phone: '+91 98765 43210', label: 'client' }]);
+    expect(s.profile.people).toEqual([{ name: 'Sharma Traders', phone: '+919876543210', label: 'client' }]);
     expect(await run(s, { type: 'undo' }, NOW + 1000)).toMatch(/^Undone/);
     expect(s.profile.people).toEqual([{ name: 'Old', phone: '9876543210', label: 'other' }]);
     expect(await run(s, { type: 'undo' }, NOW + 2000)).toBe('Nothing to undo.');
+  });
+
+  it('undo applies deltas: tag -> pause -> undo keeps paused', async () => {
+    const s = setup();
+    await run(s, { type: 'tag', phone: '9876543210', name: 'A', label: 'client' });
+    await run(s, { type: 'pause' });
+    await run(s, { type: 'undo' }, NOW + 1);
+    expect(s.profile.people).toEqual([]);
+    expect(s.profile.paused).toBe(true);
+  });
+
+  it('add_rule -> set_digest -> undo -> undo reverts both in order', async () => {
+    const s = setup();
+    await run(s, { type: 'add_rule', text: 'r1' });
+    await run(s, { type: 'set_digest', times: ['10:00'] }, NOW + 1);
+    await run(s, { type: 'undo' }, NOW + 2);
+    expect(s.profile.digest.times).toEqual(['08:30', '20:30']);
+    expect(s.profile.rules).toHaveLength(1);
+    await run(s, { type: 'undo' }, NOW + 3);
+    expect(s.profile.rules).toHaveLength(0);
+  });
+
+  it('forget_rule undo restores the rule; no-effect confirm logs nothing', async () => {
+    const s = setup({ rules: [{ id: 2, text: 'r', createdAt: 'x' }] });
+    await run(s, { type: 'forget_rule', id: 2 });
+    await run(s, { type: 'confirm' }, NOW + 1);
+    await run(s, { type: 'undo' }, NOW + 2);
+    expect(s.profile.rules.map((r) => r.id)).toEqual([2]);
+    await run(s, { type: 'forget_rule', id: 2 }, NOW + 3);
+    s.deps.setProfile({ ...s.profile, rules: [] });
+    expect(await run(s, { type: 'confirm' }, NOW + 4)).toBe("Nothing to change — that's already done.");
+    expect(await run(s, { type: 'undo' }, NOW + 5)).toBe('Nothing to undo.');
+  });
+
+  it('list_groups failure gives friendly reply', async () => {
+    const s = setup();
+    s.wa.listGroups = async () => { throw new Error('down'); };
+    expect(await run(s, { type: 'list_groups' })).toBe("I couldn't load your groups right now. Try again in a minute.");
+  });
+
+  it('parseCommand truncates lastAgentMessage to 500 chars', async () => {
+    const llm = new FakeLlm();
+    llm.queueJson({ type: 'not_a_command' });
+    await parseCommand(llm, 'x', 'a'.repeat(900));
+    expect(llm.calls[0]!.user).not.toContain('a'.repeat(501));
   });
 
   it('undo ignores entries older than 24h', async () => {

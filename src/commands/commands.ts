@@ -50,7 +50,7 @@ export async function parseCommand(llm: LlmClient, text: string, lastAgentMessag
   if (t === 'no' || t === 'cancel') return { type: 'cancel' };
   if (t === 'undo') return { type: 'undo' };
   try {
-    const { system, user } = buildCommandPrompt(text, lastAgentMessage);
+    const { system, user } = buildCommandPrompt(text, lastAgentMessage === null ? null : lastAgentMessage.slice(0, 500));
     return await llm.json({ system, user, schema: CommandSchema, priority: 'ask', size: 'small' });
   } catch {
     return { type: 'not_a_command' };
@@ -81,10 +81,47 @@ const jidName = (p: Profile, jid: string): string =>
   ?? p.people.find((x) => `${digitsOf(x.phone)}@s.whatsapp.net` === jid)?.name
   ?? jid.split('@')[0]!;
 const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
+const NOOP = "Nothing to change — that's already done.";
 const PLEASE_LIST = 'Please send "list my groups" first.';
 
 type ChatSnap = { id: string; tracked: number; client: string | null; purpose: string | null } | { id: string; absent: true };
-interface UndoPayload { profile?: Profile; chats?: ChatSnap[]; reopen?: number[]; digest?: boolean }
+type Person = Profile['people'][number];
+type Rule = Profile['rules'][number];
+/** Inverse deltas, applied to the CURRENT profile so unrelated later changes survive an undo. */
+type UndoOp =
+  | { k: 'removeRule'; id: number }
+  | { k: 'removeExample'; id: number }
+  | { k: 'restoreRule'; rule: Rule }
+  | { k: 'person'; added: Person; removed: Person[] }
+  | { k: 'muted'; jid: string; was: boolean }
+  | { k: 'digest'; times: string[]; maxLength: 'short' | 'medium' | 'long' }
+  | { k: 'trackedGroup'; jid: string; prev: Profile['trackedGroups'][number] | null }
+  | { k: 'trial'; prev: boolean };
+interface UndoPayload { ops?: UndoOp[]; chats?: ChatSnap[]; reopen?: number[]; digest?: boolean }
+
+function applyUndoOp(p: Profile, op: UndoOp): Profile {
+  switch (op.k) {
+    case 'removeRule': return { ...p, rules: p.rules.filter((r) => r.id !== op.id) };
+    case 'removeExample': return { ...p, examples: p.examples.filter((e) => e.id !== op.id) };
+    case 'restoreRule':
+      return p.rules.some((r) => r.id === op.rule.id) ? p
+        : { ...p, rules: [...p.rules, op.rule].sort((a, b) => a.id - b.id) };
+    case 'person': {
+      const same = (a: Person, b: Person): boolean => a.name === b.name && a.phone === b.phone && a.label === b.label;
+      return { ...p, people: [...p.people.filter((x) => !same(x, op.added)), ...op.removed] };
+    }
+    case 'muted': {
+      const rest = p.muted.filter((j) => j !== op.jid);
+      return { ...p, muted: op.was ? [...rest, op.jid] : rest };
+    }
+    case 'digest': return { ...p, digest: { ...p.digest, times: op.times, maxLength: op.maxLength } };
+    case 'trackedGroup': {
+      const rest = p.trackedGroups.filter((g) => g.jid !== op.jid);
+      return { ...p, trackedGroups: op.prev ? [...rest, op.prev] : rest };
+    }
+    case 'trial': return { ...p, trial: op.prev };
+  }
+}
 
 type PendingOp =
   | { t: 'forget_rule'; id: number }
@@ -151,26 +188,29 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       const excerpt = clean(cmd.excerpt, 500);
       const label = clean(cmd.label);
       if (!excerpt || !label) return 'I need the text and the correct label to learn from that.';
-      logUndo({ profile: p });
-      commit(deps, addExample(p, excerpt, label));
+      const withEx = addExample(p, excerpt, label);
+      logUndo({ ops: [{ k: 'removeExample', id: withEx.examples[withEx.examples.length - 1]!.id }] });
+      commit(deps, withEx);
       return DONE(`learned that "${clean(excerpt, 80)}" is ${label}`);
     }
     case 'add_rule': {
       const text = clean(cmd.text, 300);
       if (!text) return 'What should the rule say?';
-      logUndo({ profile: p });
-      commit(deps, addRule(p, text));
+      const withRule = addRule(p, text);
+      logUndo({ ops: [{ k: 'removeRule', id: withRule.rules[withRule.rules.length - 1]!.id }] });
+      commit(deps, withRule);
       return DONE(`added rule "${text}"`);
     }
     case 'tag': {
       const name = clean(cmd.name);
       const d = digitsOf(cmd.phone);
       if (!d || !name) return 'I need a phone number and a name to tag someone.';
-      logUndo({ profile: p });
       // Same number with/without country code counts as the same person (>=10 digits suffix match).
       const same = (a: string, b: string): boolean => a === b || (Math.min(a.length, b.length) >= 10 && (a.endsWith(b) || b.endsWith(a)));
       const people = p.people.filter((x) => !same(digitsOf(x.phone), d));
-      commit(deps, { ...p, people: [...people, { name, phone: cmd.phone.trim(), label: cmd.label }] });
+      const added: Person = { name, phone: `+${d}`, label: cmd.label };
+      logUndo({ ops: [{ k: 'person', added, removed: p.people.filter((x) => !people.includes(x)) }] });
+      commit(deps, { ...p, people: [...people, added] });
       return DONE(`tagged ${name} as ${cmd.label}`);
     }
 
@@ -189,7 +229,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       const r = resolveTarget(deps, cmd.target);
       if ('error' in r) return r.error;
       if (!p.muted.includes(r.jid)) return `${jidName(p, r.jid)} isn't muted.`;
-      logUndo({ profile: p });
+      logUndo({ ops: [{ k: 'muted', jid: r.jid, was: true }] });
       commit(deps, { ...p, muted: p.muted.filter((j) => j !== r.jid) });
       return DONE(`unmuted ${jidName(p, r.jid)}`);
     }
@@ -206,7 +246,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
           return 'Digest times must be in 24-hour HH:mm format, e.g. 08:30.';
         }
       }
-      logUndo({ profile: p, digest: true });
+      logUndo({ ops: [{ k: 'digest', times: p.digest.times, maxLength: p.digest.maxLength }], digest: true });
       commit(deps, { ...p, digest: { ...p.digest, times: times ?? p.digest.times, maxLength: maxLength ?? p.digest.maxLength } });
       deps.onDigestSettingsChanged();
       const bits = [times && `times ${times.join(', ')}`, maxLength && `length ${maxLength}`].filter(Boolean);
@@ -219,7 +259,9 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     }
 
     case 'list_groups': {
-      const groups = (await deps.wa.listGroups()).slice().sort((a, b) => a.name.localeCompare(b.name));
+      let all: { id: string; name: string }[];
+      try { all = await deps.wa.listGroups(); } catch { return "I couldn't load your groups right now. Try again in a minute."; }
+      const groups = all.slice().sort((a, b) => a.name.localeCompare(b.name));
       groupLists.set(db, new Map(groups.map((g, i) => [i + 1, g])));
       if (groups.length === 0) return 'No groups found.';
       const tracked = new Set(p.trackedGroups.map((g) => g.jid));
@@ -238,7 +280,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
         if (e instanceof TrackLimitError) return `You're already tracking ${MAX_TRACKED_GROUPS} groups — untrack one first.`;
         throw e;
       }
-      logUndo({ profile: p, chats: [before] });
+      logUndo({ ops: [{ k: 'trackedGroup', jid: g.id, prev: p.trackedGroups.find((x) => x.jid === g.id) ?? null }], chats: [before] });
       commit(deps, next);
       upsertChat(db, { id: g.id, type: 'group', name: g.name });
       setChatTracking(db, g.id, true, client, purpose);
@@ -287,26 +329,32 @@ function confirm(deps: CommandDeps, now: number): string {
   switch (op.t) {
     case 'forget_rule': {
       const r = removeRule(p, op.id);
-      if (!r.removed) return `Rule #${op.id} is already gone.`;
-      log({ profile: p });
+      if (!r.removed) return NOOP;
+      log({ ops: [{ k: 'restoreRule', rule: p.rules.find((x) => x.id === op.id)! }] });
       commit(deps, r.profile);
       break;
     }
     case 'mute':
-      log({ profile: p });
+      if (p.muted.includes(op.jid)) return NOOP;
+      log({ ops: [{ k: 'muted', jid: op.jid, was: false }] });
       commit(deps, { ...p, muted: p.muted.includes(op.jid) ? p.muted : [...p.muted, op.jid] });
       break;
     case 'end_trial':
-      log({ profile: p });
+      if (!p.trial) return NOOP;
+      log({ ops: [{ k: 'trial', prev: true }] });
       commit(deps, { ...p, trial: false });
       break;
-    case 'untrack':
-      log({ profile: p, chats: [snapChat(db, op.jid)] });
+    case 'untrack': {
+      const prev = p.trackedGroups.find((g) => g.jid === op.jid);
+      if (!prev) return NOOP;
+      log({ ops: [{ k: 'trackedGroup', jid: op.jid, prev }], chats: [snapChat(db, op.jid)] });
       commit(deps, untrackGroup(p, op.jid));
       setChatTracking(db, op.jid, false);
       break;
+    }
     case 'close': {
       const open = listItems(db, { status: 'open', chatIds: undefined }).filter((i) => op.ids.includes(i.id));
+      if (open.length === 0) return NOOP;
       for (const i of open) closeItem(db, i.id, 'command', now);
       log({ reopen: open.map((i) => i.id) });
       break;
@@ -320,7 +368,7 @@ function undo(deps: CommandDeps, now: number): string {
   const entry = latestUndo<UndoPayload>(db, now - UNDO_WINDOW_MS);
   if (!entry) return 'Nothing to undo.';
   const u = entry.payload;
-  if (u.profile) commit(deps, u.profile);
+  if (u.ops?.length) commit(deps, u.ops.reduceRight((acc, op) => applyUndoOp(acc, op), deps.getProfile()));
   for (const c of u.chats ?? []) {
     if ('absent' in c) restoreChatTracking(db, c.id, { tracked: 0, client: null, purpose: null });
     else restoreChatTracking(db, c.id, c);
