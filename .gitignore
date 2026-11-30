@@ -5,3 +5,4 @@ deployments/*/
 *.db
 auth/
 dist-proxy
+docker-compose.override.yml

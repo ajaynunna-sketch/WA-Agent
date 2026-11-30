@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-proxy
+.git
+.superpowers
+docs
+tests
+deployments
+*.db
+auth
+.env
+docker-compose*.yml

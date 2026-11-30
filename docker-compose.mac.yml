@@ -1,0 +1,15 @@
+# Mac / "Ollama runs on the host" override. Use together with the base file:
+#   docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml up -d llm-proxy agent-<name>
+# Ollama runs natively on the Mac (uses the Apple GPU). The ollama container is switched off.
+services:
+  ollama:
+    profiles: ["vps-only"]     # never started unless this profile is requested
+
+  llm-proxy:
+    environment:
+      OLLAMA_URL: http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # needed on Linux; harmless on Docker Desktop
+    networks:
+      - default                # the internal networks have no route to the host, so the proxy
+                               # also joins the normal network (the proxy only ever calls OLLAMA_URL)

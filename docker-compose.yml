@@ -1,0 +1,33 @@
+# Base stack. People (agent-<name>) are added by scripts/new-person.sh in docker-compose.override.yml.
+# No service publishes a port. Only llm-proxy can reach Ollama; agents can only reach llm-proxy.
+services:
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      - llm             # internal: talks to llm-proxy only
+      - ollama-egress   # outbound internet, used ONLY to download models
+    restart: unless-stopped
+
+  llm-proxy:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.proxy
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      PORT: "8080"
+    networks:
+      - llm
+      - agents
+    restart: unless-stopped
+
+networks:
+  llm:
+    internal: true
+  agents:
+    internal: true
+  ollama-egress: {}
+
+volumes:
+  ollama-models: {}
