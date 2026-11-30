@@ -1,0 +1,177 @@
+import { join } from 'node:path';
+import makeWASocket, {
+  Browsers, DisconnectReason, jidNormalizedUser, useMultiFileAuthState,
+  type AuthenticationState, type UserFacingSocketConfig, type WASocket,
+} from '@whiskeysockets/baileys';
+import qrcode from 'qrcode-terminal';
+import type { Logger } from 'pino';
+import type { Config } from '../config.js';
+import type { WaPort } from '../types.js';
+import type { WaEvent } from '../ingest/normalize.js';
+import { GroupNames, handleHistorySet, handleUpsert, ownIdsFrom, type OwnIds } from './events.js';
+
+/**
+ * This is the only module that talks to WhatsApp. Its one outbound path is `sendToSelf`, which
+ * sends to the logged-in account's own phone JID. There is deliberately no general send.
+ * Never call readMessages / sendReceipt / sendPresenceUpdate from here.
+ */
+
+export interface SelfPort extends WaPort { ownLid: string | null }
+export type WaConnectionHandle = SelfPort & { close(): Promise<void> };
+
+type SockLike = Pick<WASocket, 'user' | 'sendMessage' | 'groupFetchAllParticipating'>;
+
+const MIN_BACKOFF = 1000;
+const MAX_BACKOFF = 60_000;
+const SENT_MEMORY = 200;
+
+export function nextBackoff(prev: number): number {
+  return prev <= 0 ? MIN_BACKOFF : Math.min(prev * 2, MAX_BACKOFF);
+}
+
+export function socketOptions(auth: AuthenticationState, logger: UserFacingSocketConfig['logger']): UserFacingSocketConfig {
+  return {
+    auth,
+    logger,
+    browser: Browsers.macOS('Desktop'),
+    markOnlineOnConnect: false,
+    syncFullHistory: false,
+    printQRInTerminal: false,
+    generateHighQualityLinkPreview: false,
+    getMessage: async () => undefined,
+  };
+}
+
+/** The WaPort over whichever socket is current. `sent` remembers ids we sent so their echoes are dropped. */
+export function selfPort(getSock: () => SockLike | null, own: OwnIds, sent: Set<string>): SelfPort {
+  return {
+    ownJid: own.jid,
+    get ownLid() { return own.lid; }, // the LID can arrive after the first connection
+    async sendToSelf(text: string): Promise<string> {
+      const sock = getSock();
+      if (!sock?.user?.id) throw new Error('WhatsApp not connected');
+      const self = jidNormalizedUser(sock.user.id);
+      if (self !== own.jid) throw new Error('refusing to send: logged-in account changed');
+      const res = await sock.sendMessage(self, { text });
+      const id = res?.key?.id;
+      if (!id) throw new Error('send returned no message id');
+      sent.add(id);
+      if (sent.size > SENT_MEMORY) sent.delete(sent.values().next().value!);
+      return id;
+    },
+    async listGroups() {
+      const sock = getSock();
+      if (!sock) throw new Error('WhatsApp not connected');
+      const all = await sock.groupFetchAllParticipating();
+      return Object.values(all).map((g) => ({ id: g.id, name: g.subject || g.id }));
+    },
+  };
+}
+
+export interface BaileysOptions {
+  logger: Logger;
+  onHistorySet?: () => void;
+  /** Called on DisconnectReason.loggedOut; defaults to logging and exiting with code 2. */
+  onLoggedOut?: () => void;
+}
+
+/** Connects (showing a QR code if needed) and resolves once the first connection is open. */
+export async function createBaileysWa(
+  cfg: Config, onEvent: (e: WaEvent) => void, opts: BaileysOptions,
+): Promise<WaConnectionHandle> {
+  const log = opts.logger.child({ module: 'wa' });
+  const baileysLogger = opts.logger.child({ module: 'baileys' }, { level: 'warn' });
+  const { state, saveCreds } = await useMultiFileAuthState(join(cfg.dataDir, 'auth'));
+  const names = new GroupNames();
+  const sentIds = new Set<string>();
+  let sock: WASocket | null = null;
+  let own: OwnIds | null = null;
+  let backoff = 0;
+  let closed = false;
+  let retryTimer: NodeJS.Timeout | null = null;
+  const onLoggedOut = opts.onLoggedOut ?? ((): void => {
+    log.fatal('LOGGED OUT — re-link required');
+    process.exit(2);
+  });
+
+  let resolveOpen!: (o: OwnIds) => void;
+  const opened = new Promise<OwnIds>((r) => { resolveOpen = r; });
+
+  const emit = (events: WaEvent[]): void => {
+    for (const e of events) {
+      try { onEvent(e); } catch (err) { log.error({ err }, 'event handler failed'); }
+    }
+  };
+
+  async function refreshGroups(s: WASocket): Promise<void> {
+    try { names.setAll(await s.groupFetchAllParticipating()); } catch (err) { log.warn({ err }, 'could not load groups'); }
+  }
+
+  const looked = new Set<string>(); // unknown groups already looked up once
+  async function refreshGroup(s: WASocket, id: string): Promise<void> {
+    try { names.set(id, (await s.groupMetadata(id)).subject); } catch (err) { log.debug({ err, id }, 'group metadata failed'); }
+  }
+
+  function connect(): void {
+    const s = makeWASocket(socketOptions(state, baileysLogger));
+    sock = s;
+    s.ev.on('creds.update', () => { void saveCreds(); });
+    s.ev.on('connection.update', (u) => {
+      if (u.qr) {
+        log.info('scan this QR code with WhatsApp > Linked devices');
+        qrcode.generate(u.qr, { small: true });
+      }
+      if (u.connection === 'open') {
+        backoff = 0;
+        if (!s.user?.id) return;
+        const ids = ownIdsFrom({ id: jidNormalizedUser(s.user.id), lid: s.user.lid });
+        if (own && own.jid !== ids.jid) log.error('connected account differs from the first one; sends are blocked');
+        own ??= ids;
+        if (!own.lid && ids.lid && ids.jid === own.jid) own.lid = ids.lid;
+        log.info('connected');
+        void refreshGroups(s);
+        resolveOpen(own);
+      }
+      if (u.connection === 'close') {
+        if (sock === s) sock = null;
+        const code = (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+        if (code === DisconnectReason.loggedOut) { onLoggedOut(); return; }
+        if (closed) return;
+        backoff = nextBackoff(backoff);
+        log.warn({ code, retryInMs: backoff }, 'connection closed, reconnecting');
+        retryTimer = setTimeout(connect, backoff);
+      }
+    });
+    s.ev.on('messages.upsert', (ev) => {
+      if (!own) return;
+      // Unknown group: look its name up for later messages.
+      for (const m of ev.messages) {
+        const jid = m.key?.remoteJid;
+        if (jid?.endsWith('@g.us') && !names.has(jid) && !looked.has(jid)) { looked.add(jid); void refreshGroup(s, jid); }
+      }
+      emit(handleUpsert(ev, own, names, sentIds));
+    });
+    s.ev.on('messaging-history.set', (ev) => {
+      opts.onHistorySet?.();
+      if (!own) return;
+      emit(handleHistorySet(ev, own, names));
+    });
+    s.ev.on('groups.update', (updates) => {
+      names.update(updates);
+      for (const g of updates) if (g.id && !g.subject) void refreshGroup(s, g.id);
+    });
+    s.ev.on('groups.upsert', (gs) => { for (const g of gs) names.set(g.id, g.subject); });
+  }
+
+  connect();
+  const ownIds = await opened;
+  const port = selfPort(() => sock, ownIds, sentIds);
+  return Object.assign(port, {
+    async close(): Promise<void> {
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      sock?.end(undefined);
+      sock = null;
+    },
+  });
+}

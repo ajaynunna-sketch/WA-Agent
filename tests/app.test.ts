@@ -1,0 +1,213 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const jobs: { expr: string; stopped: boolean }[] = [];
+vi.mock('node-cron', () => ({
+  default: {
+    schedule: (expr: string) => {
+      const j = { expr, stopped: false };
+      jobs.push(j);
+      return { stop: () => { j.stopped = true; }, destroy: () => { j.stopped = true; } };
+    },
+  },
+}));
+
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pino } from 'pino';
+import { openDb } from '../src/db/schema.js';
+import { loadConfig } from '../src/config.js';
+import { ProfileSchema, saveProfile } from '../src/profile/profile.js';
+import { getMessage, insertItem, listItems, setEmbedStatus, upsertMessage } from '../src/db/repo.js';
+import type { WaEvent } from '../src/ingest/normalize.js';
+import { startAppWith, type AppHandle, type WaConnection } from '../src/app.js';
+import { FakeLlm, FakeWa, makeMsg } from './fakes.js';
+
+const OWN = '910000000000@s.whatsapp.net';
+const OWN_LID = '123456789@lid';
+const CLIENT = '911111111111@s.whatsapp.net';
+
+class FakeConn extends FakeWa implements WaConnection {
+  ownLid = OWN_LID;
+  closed = false;
+  async close(): Promise<void> { this.closed = true; }
+}
+
+function setup(opts: { profile?: Record<string, unknown>; now?: () => number; watchProfile?: boolean } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'app-'));
+  if (opts.profile) saveProfile(join(dataDir, 'profile.yaml'), ProfileSchema.parse(opts.profile));
+  const cfg = loadConfig({ DATA_DIR: dataDir });
+  const db = openDb(':memory:');
+  const llm = new FakeLlm();
+  const wa = new FakeConn();
+  const sendSpy = vi.spyOn(wa, 'sendToSelf');
+  let emit!: (e: WaEvent) => void;
+  let historySet!: () => void;
+  const logger = pino({ level: 'silent' });
+  const start = (): Promise<AppHandle> => startAppWith({
+    cfg, db, llm, logger, now: opts.now, watchProfile: opts.watchProfile ?? false,
+    connectWa: async (onEvent, hooks) => { emit = onEvent; historySet = hooks.onHistorySet; return wa; },
+  });
+  return {
+    dataDir, cfg, db, llm, wa, sendSpy, start,
+    emit: (e: WaEvent) => emit(e),
+    historySet: () => historySet(),
+    self: (text: string, extra: Record<string, unknown> = {}) =>
+      emit({ kind: 'message', msg: makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text, ts: Date.now(), ...extra }) }),
+  };
+}
+
+let app: AppHandle | null = null;
+beforeEach(() => { jobs.length = 0; });
+afterEach(async () => { await app?.stop(); app = null; vi.useRealTimers(); });
+
+describe('app', () => {
+  it('all replies go to self only', async () => {
+    const s = setup();
+    app = await s.start();
+    await app.idle();
+    // onboarding starts exactly once, with the privacy line
+    expect(s.wa.sent).toHaveLength(1);
+    expect(s.wa.sent[0]).toContain('Everything stays on this server.');
+
+    // echo of our own question is ignored
+    s.self(s.wa.sent[0]!, { id: 'sent-1' });
+    await app.idle();
+    expect(s.wa.sent).toHaveLength(1);
+    expect(s.llm.calls).toHaveLength(0);
+
+    // skip through onboarding; half via the LID-addressed self-chat
+    for (let i = 0; i < 8; i++) s.self('skip', i % 2 ? { chatId: OWN_LID } : {});
+    await app.idle();
+    expect(app.getProfile().onboarding).toBe('done');
+    expect(s.wa.sent.at(-1)).toBe("Setup done. I'm in trial mode — correct me anytime.");
+
+    // a client request is ingested and classified
+    const req = makeMsg({ chatId: CLIENT, senderJid: CLIENT, senderName: 'Asha', text: 'Can you send the keyword report by Friday?', ts: Date.now() - 60_000 });
+    s.llm.queueJson({ results: [{ messageId: req.id, kind: 'request', summary: 'Send keyword report by Friday' }] });
+    s.emit({ kind: 'message', msg: req });
+    await app.idle();
+    expect(listItems(s.db, { status: 'open' })).toHaveLength(1);
+
+    // digest now
+    const before = s.wa.sent.length;
+    s.llm.queueJson({ type: 'digest_now' });
+    s.llm.queueText('Asha asked for the keyword report.');
+    s.self('digest now');
+    await app.idle();
+    const digest = s.wa.sent.slice(before).join('\n');
+    expect(digest).toContain('🧪 Trial digest');
+    expect(digest).toContain('⏳ Still catching up on history.');
+    expect(s.wa.sent.at(-1)).toBe('Digest sent.');
+
+    // a question
+    s.llm.queueJson({ type: 'not_a_command' });
+    s.llm.queueJson({ intent: 'open_items', client: null, sinceDays: null, kinds: [] });
+    s.llm.queueText('You owe Asha the keyword report [1].');
+    const q = makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text: 'what do I owe people?', ts: Date.now() });
+    s.emit({ kind: 'message', msg: q });
+    await app.idle();
+    expect(s.wa.sent.at(-1)).toContain('You owe Asha the keyword report [1].');
+    expect(s.wa.sent.at(-1)).toContain('Sources:');
+
+    // the command parser saw the digest reply as the last agent message
+    const cmdCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
+    expect(cmdCalls[0]!.user).toContain('Digest sent.');
+
+    // every send went through sendToSelf; there is no other way to send
+    expect(s.wa.sent.length).toBeGreaterThan(0);
+    expect(s.sendSpy).toHaveBeenCalledTimes(s.wa.sent.length);
+    const sendLike = (o: object): string[] => {
+      const names: string[] = [];
+      for (let p: object | null = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) names.push(...Object.getOwnPropertyNames(p));
+      return names.filter((k) => /send/i.test(k));
+    };
+    expect(new Set(sendLike(new FakeConn()))).toEqual(new Set(['sendToSelf']));
+    expect(Object.getOwnPropertyNames(FakeWa.prototype).filter((k) => /send/i.test(k))).toEqual(['sendToSelf']);
+
+    // self-chat messages are not stored or classified
+    expect(getMessage(s.db, q.id)).toBeUndefined();
+    expect(getMessage(s.db, req.id)).toBeDefined();
+  });
+
+  it('self-chat history is neither answered nor stored', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    s.self('old question', { isHistory: true, id: 'H1' });
+    await app.idle();
+    expect(s.wa.sent).toHaveLength(0);
+    expect(s.llm.calls).toHaveLength(0);
+    expect(getMessage(s.db, 'H1')).toBeUndefined();
+  });
+
+  it('does not start the interview when onboarding is done', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    await app.idle();
+    expect(s.wa.sent).toHaveLength(0);
+  });
+
+  it('catching-up flag is true until no history set has been seen for 10 minutes', async () => {
+    let t = 1_000_000;
+    const s = setup({ profile: { onboarding: 'done' }, now: () => t });
+    app = await s.start();
+    expect(app.isCatchingUp()).toBe(true);
+    t += 9 * 60_000;
+    s.historySet();
+    t += 9 * 60_000;
+    expect(app.isCatchingUp()).toBe(true);
+    t += 60_001;
+    expect(app.isCatchingUp()).toBe(false);
+    s.historySet();
+    expect(app.isCatchingUp()).toBe(true);
+  });
+
+  it('retries pending work every 5 minutes and expires stale items hourly', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const s = setup({ profile: { onboarding: 'done', staleAfterDays: 7 } });
+    app = await s.start();
+    const m = makeMsg({ text: 'please call back' });
+    upsertMessage(s.db, m);
+    setEmbedStatus(s.db, m.id, 'pending');
+    insertItem(s.db, { chatId: m.chatId, sourceMessageId: m.id, kind: 'request', summary: 'old', openedAt: Date.now() - 30 * 86_400_000 });
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(s.llm.calls.filter((c) => c.kind === 'embed').map((c) => c.user)).toContain('please call back');
+    expect(listItems(s.db, { status: 'stale' })).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(55 * 60_000);
+    expect(listItems(s.db, { status: 'stale' })).toHaveLength(1);
+  });
+
+  it('reloads the profile on file change, keeps the old one if invalid, reschedules digests', async () => {
+    const s = setup({ profile: { onboarding: 'done', about: 'v1', digest: { times: ['08:30'] } }, watchProfile: true });
+    app = await s.start();
+    const path = join(s.dataDir, 'profile.yaml');
+    expect(jobs.filter((j) => !j.stopped).map((j) => j.expr)).toEqual(['30 8 * * *']);
+
+    writeFileSync(path, readFileSync(path, 'utf8').replace('about: v1', 'about: v2').replace('08:30', '09:15'));
+    await vi.waitFor(() => expect(app!.getProfile().about).toBe('v2'), { timeout: 3000, interval: 50 });
+    expect(jobs.filter((j) => !j.stopped).map((j) => j.expr)).toEqual(['15 9 * * *']);
+
+    writeFileSync(path, 'digest:\n  times: ["not a time"]\n');
+    await new Promise((r) => setTimeout(r, 900));
+    expect(app.getProfile().about).toBe('v2');
+    expect(app.getProfile().digest.times).toEqual(['09:15']);
+  });
+
+  it('a digest-settings command reschedules immediately', async () => {
+    const s = setup({ profile: { onboarding: 'done', digest: { times: ['08:30'] } } });
+    app = await s.start();
+    s.llm.queueJson({ type: 'set_digest', times: ['07:00'] });
+    s.self('send digests at 7am');
+    await app.idle();
+    expect(jobs.filter((j) => !j.stopped).map((j) => j.expr)).toEqual(['0 7 * * *']);
+  });
+
+  it('stop closes the connection', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    await app.stop();
+    app = null;
+    expect(s.wa.closed).toBe(true);
+  });
+});

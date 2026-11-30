@@ -1,0 +1,221 @@
+import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
+import { join } from 'node:path';
+import { pino, type Logger } from 'pino';
+import type { Config } from './config.js';
+import type { Db } from './db/schema.js';
+import { openDb } from './db/schema.js';
+import type { LlmClient, WaPort } from './types.js';
+import { loadProfile, type Profile } from './profile/profile.js';
+import { createLlmClient } from './llm/client.js';
+import { createPipeline } from './ingest/pipeline.js';
+import type { WaEvent } from './ingest/normalize.js';
+import { expireStale } from './items/classify.js';
+import { answerQuestion } from './ask/answer.js';
+import { executeCommand, parseCommand, type CommandDeps } from './commands/commands.js';
+import { createInterview } from './onboarding/interview.js';
+import { startDigestScheduler } from './digest/scheduler.js';
+import { createRouter } from './wa/router.js';
+import { isSelfChat, ownIdsFrom } from './wa/events.js';
+import { createBaileysWa } from './wa/baileys.js';
+
+export const RETRY_INTERVAL_MS = 5 * 60_000;
+export const EXPIRE_INTERVAL_MS = 60 * 60_000;
+export const CATCH_UP_QUIET_MS = 10 * 60_000;
+const PROFILE_DEBOUNCE_MS = 500;
+
+/** A connected WhatsApp port. Its only send is `sendToSelf`. */
+export interface WaConnection extends WaPort {
+  ownLid?: string | null;
+  close(): Promise<void>;
+}
+
+export interface AppDeps {
+  cfg: Config;
+  db: Db;
+  llm: LlmClient;
+  logger: Logger;
+  /** Connects to WhatsApp; `onEvent` receives normalized events, `hooks.onHistorySet` every history-sync batch. */
+  connectWa(onEvent: (e: WaEvent) => void, hooks: { onHistorySet(): void }): Promise<WaConnection>;
+  now?: () => number;
+  /** Watch `<dataDir>/profile.yaml` for edits (default true). */
+  watchProfile?: boolean;
+}
+
+export interface AppHandle {
+  getProfile(): Profile;
+  isCatchingUp(): boolean;
+  /** Resolves when all work triggered by events received so far has finished. */
+  idle(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
+  const { cfg, db, llm } = deps;
+  const log = deps.logger;
+  const now = deps.now ?? Date.now;
+  const profilePath = join(cfg.dataDir, 'profile.yaml');
+  let profile = loadProfile(profilePath);
+  const getProfile = (): Profile => profile;
+  const setProfile = (p: Profile): void => { profile = p; };
+
+  // ---- catching-up flag: true until no history sync has been seen for 10 minutes ----
+  let lastHistoryAt = now();
+  const isCatchingUp = (): boolean => now() - lastHistoryAt < CATCH_UP_QUIET_MS;
+
+  // ---- work tracking, so tests (and shutdown) can wait for in-flight handling ----
+  const inflight = new Set<Promise<unknown>>();
+  const track = (p: Promise<unknown>): void => {
+    const q = p.catch((err) => log.error({ err }, 'event handling failed')).finally(() => inflight.delete(q));
+    inflight.add(q);
+  };
+
+  // ---- WhatsApp connection; events received before it resolves are buffered ----
+  let conn: WaConnection | null = null;
+  const early: WaEvent[] = [];
+  let dispatch: (e: WaEvent) => void = (e) => { early.push(e); };
+  conn = await deps.connectWa((e) => dispatch(e), { onHistorySet: () => { lastHistoryAt = now(); } });
+  const wa = conn;
+
+  // Every agent send goes through here: the real port's sendToSelf, remembering the text for the command parser.
+  let lastAgentText: string | null = null;
+  const agentWa: WaPort = {
+    get ownJid() { return wa.ownJid; },
+    async sendToSelf(text: string) {
+      const id = await wa.sendToSelf(text);
+      lastAgentText = text;
+      return id;
+    },
+    listGroups: () => wa.listGroups(),
+  };
+
+  const pipeline = createPipeline({ db, llm, profile: getProfile, cfg, now });
+  const scheduler = startDigestScheduler({
+    db, llm, profile: getProfile, wa: agentWa, isCatchingUp,
+    log: (msg, err) => log.error({ err }, msg),
+  });
+  const cmdDeps: CommandDeps = {
+    db, llm, wa: agentWa, profilePath, getProfile, setProfile,
+    runDigestNow: () => scheduler.runNow(),
+    onDigestSettingsChanged: () => scheduler.reschedule(),
+  };
+  const interview = createInterview({ llm, wa: agentWa, db, profilePath, getProfile, setProfile });
+  const router = createRouter({
+    db, wa: agentWa, interview, getProfile,
+    parseCommand: (text, last) => parseCommand(llm, text, last),
+    executeCommand: (cmd) => executeCommand(cmdDeps, cmd, now()),
+    answerQuestion: (q) => answerQuestion({ db, llm, profile: getProfile(), now }, q),
+    lastAgentMessage: () => lastAgentText,
+    log: log.child({ module: 'router' }),
+  });
+
+  // History is processed one batch at a time so a large backfill does not flood the LLM queue;
+  // live messages are handled as they come.
+  let historyChain: Promise<void> = Promise.resolve();
+  dispatch = (e) => {
+    if (e.kind === 'ignore') return;
+    if (e.kind === 'message') {
+      const own = ownIdsFrom({ id: wa.ownJid, lid: wa.ownLid ?? null });
+      if (isSelfChat(e.msg.chatId, own)) {
+        // Self-chat goes to the router only: never stored, never classified. History is never answered.
+        if (!e.msg.isHistory) track(router.onSelfChatMessage(e.msg));
+        return;
+      }
+      if (e.msg.isHistory) {
+        historyChain = historyChain.then(() => pipeline.handle(e)).catch((err) => log.error({ err }, 'history handling failed'));
+        track(historyChain);
+        return;
+      }
+    }
+    track(pipeline.handle(e));
+  };
+  for (const e of early.splice(0)) dispatch(e);
+
+  track(router.start());
+
+  // ---- periodic work ----
+  let retrying = false;
+  const retryTimer = setInterval(() => {
+    if (retrying) return;
+    retrying = true;
+    track(pipeline.retryPending()
+      .then((n) => { if (n) log.info({ n }, 'retried pending work'); })
+      .finally(() => { retrying = false; }));
+  }, RETRY_INTERVAL_MS);
+  const expireTimer = setInterval(() => {
+    try {
+      const n = expireStale(db, getProfile(), now());
+      if (n) log.info({ n }, 'items marked stale');
+    } catch (err) { log.error({ err }, 'expireStale failed'); }
+  }, EXPIRE_INTERVAL_MS);
+
+  // ---- profile file watcher (debounced; keeps the old profile if the new file is invalid) ----
+  let watcher: FSWatcher | null = null;
+  let reloadTimer: NodeJS.Timeout | null = null;
+  const reload = (): void => {
+    reloadTimer = null;
+    if (!existsSync(profilePath)) { log.warn('profile.yaml missing; keeping the current profile'); return; }
+    try {
+      profile = loadProfile(profilePath);
+      scheduler.reschedule();
+      log.info('profile reloaded');
+    } catch (err) {
+      log.error({ err }, 'profile.yaml is invalid; keeping the previous profile');
+    }
+  };
+  if (deps.watchProfile ?? true) {
+    watcher = watch(cfg.dataDir, (_ev, filename) => {
+      if (filename !== 'profile.yaml') return;
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(reload, PROFILE_DEBOUNCE_MS);
+    });
+    watcher.on('error', (err) => log.error({ err }, 'profile watcher failed'));
+  }
+
+  async function idle(): Promise<void> {
+    for (;;) {
+      await new Promise((r) => setImmediate(r));
+      if (inflight.size === 0) return;
+      await Promise.allSettled([...inflight]);
+    }
+  }
+
+  let stopped = false;
+  return {
+    getProfile,
+    isCatchingUp,
+    idle,
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(retryTimer);
+      clearInterval(expireTimer);
+      if (reloadTimer) clearTimeout(reloadTimer);
+      watcher?.close();
+      scheduler.stop();
+      dispatch = () => undefined;
+      await idle();
+      await wa.close();
+    },
+  };
+}
+
+/** Production wiring: real db, LLM proxy client and Baileys connection. */
+export async function startApp(cfg: Config): Promise<void> {
+  const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+  mkdirSync(cfg.dataDir, { recursive: true });
+  const db = openDb(join(cfg.dataDir, 'agent.db'));
+  const llm = createLlmClient(cfg);
+  const app = await startAppWith({
+    cfg, db, llm, logger,
+    connectWa: (onEvent, hooks) => createBaileysWa(cfg, onEvent, { logger, onHistorySet: hooks.onHistorySet }),
+  });
+  logger.info('whatsapp agent running');
+  const shutdown = (signal: string): void => {
+    logger.info({ signal }, 'shutting down');
+    app.stop()
+      .catch((err) => logger.error({ err }, 'error during shutdown'))
+      .finally(() => { db.close(); process.exit(0); });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+}

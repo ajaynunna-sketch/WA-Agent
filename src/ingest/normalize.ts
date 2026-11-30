@@ -47,7 +47,11 @@ function ctxOf(m: proto.IMessage): proto.IContextInfo | null {
   );
 }
 
-export function normalize(raw: proto.IWebMessageInfo, ownJid: string, isHistory: boolean): WaEvent {
+/**
+ * `ownJid` may be a single id or several (phone JID first, then e.g. the LID). The first one is used
+ * as the sender of the owner's own messages; all of them count for mention detection.
+ */
+export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly string[], isHistory: boolean): WaEvent {
   const key = raw.key;
   const id = key?.id;
   const chatId = key?.remoteJid;
@@ -79,14 +83,16 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string, isHistory:
   else if (m.stickerMessage) mediaType = 'sticker';
   else return IGNORE;
 
-  const own = bareJid(ownJid);
+  const ownIds = (typeof ownJid === 'string' ? [ownJid] : ownJid).map(bareJid);
+  const own = ownIds[0] ?? '';
+  const isOwn = (j: string): boolean => ownIds.includes(bareJid(j));
   const fromMe = !!key.fromMe;
   const isGroup = chatId.endsWith('@g.us');
   const senderJid = fromMe ? own : bareJid(isGroup ? (key.participant ?? chatId) : chatId);
   const ctx = ctxOf(m);
   const mentionsOwner =
-    (ctx?.mentionedJid ?? []).some((j) => bareJid(j) === own) ||
-    (!!ctx?.participant && bareJid(ctx.participant) === own);
+    (ctx?.mentionedJid ?? []).some(isOwn) ||
+    (!!ctx?.participant && isOwn(ctx.participant));
 
   return {
     kind: 'message',
