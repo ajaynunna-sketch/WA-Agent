@@ -51,11 +51,30 @@ You will need: a Mac, a phone with WhatsApp, and about 10 GB of free disk space.
 
 1. Install Docker Desktop from docker.com. Open it once and wait until it says it is running.
 2. Install Ollama from ollama.com. Open it once. It stays in the menu bar.
-3. Get this project onto your Mac and open Terminal in its folder.
+3. Get this project onto your Mac. Pick **one** option.
+
+**Option A (easiest): download a ZIP.**
+
+1. Open github.com in your browser and sign in. Open the project page: github.com/ajaynunna-sketch/WA-Agent (it is private, so you must be signed in with an account that has access).
+2. Click the green **Code** button, then **Download ZIP**.
+3. Open your Downloads folder, double-click the ZIP to unzip it, and move the folder to your home folder. Rename it to `WA-Agent`.
+
+**Option B: GitHub Desktop.** Install GitHub Desktop, sign in, choose File, then Clone repository, find `WA-Agent` and choose `~/WA-Agent` as the folder.
+
+4. Open Terminal. Press Command-Space, type `Terminal`, press Enter.
+5. Go into the project folder:
+
+```bash
+cd ~/WA-Agent
+```
+
+**Every command in this guide is run from this folder.** If you close Terminal, open it again and run the `cd` command first.
+
+Docker Desktop memory: open Docker Desktop, then Settings, then Resources, and give it at least 4 GB of memory. Click Apply.
 
 ### 2. Download the AI models
 
-These three downloads are big (about 7 GB in total). Do this once.
+Make sure Ollama is running first (its icon is in the menu bar at the top of the screen). These three downloads are big (about 7 GB in total). Do this once. Each command downloads one model.
 
 ```bash
 ollama pull qwen2.5:7b-instruct-q4_K_M
@@ -95,7 +114,7 @@ Save the file. Skip this step if you have 16 GB or more.
 docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml up -d --build llm-proxy agent-owner
 ```
 
-The first build takes a few minutes.
+Ollama must be running (menu bar icon) before you run this. The first build takes a few minutes.
 
 ### 6. Link WhatsApp
 
@@ -134,10 +153,18 @@ docker compose -f docker-compose.yml up -d ollama llm-proxy
 4. Download the models inside the Ollama container:
 
 ```bash
-docker compose exec ollama ollama pull qwen2.5:7b-instruct-q4_K_M qwen2.5:3b-instruct-q4_K_M nomic-embed-text
+docker compose exec ollama ollama pull qwen2.5:7b-instruct-q4_K_M
 ```
 
-5. Add a person and start them. Use the Mac steps 3, 6 and 7, but leave out `-f docker-compose.mac.yml`:
+```bash
+docker compose exec ollama ollama pull qwen2.5:3b-instruct-q4_K_M
+```
+
+```bash
+docker compose exec ollama ollama pull nomic-embed-text
+```
+
+5. Add a person and start them. Use the Mac steps 3, 6 and 7, but leave out `-f docker-compose.mac.yml`. On a Linux server the script makes the person's folder writable by the container (user id 1000). If you are not root, it prints a `sudo chown -R 1000:1000 deployments/<name>` command. Run that command before starting the agent.
 
 ```bash
 bash scripts/new-person.sh owner Asia/Kolkata
@@ -189,7 +216,13 @@ Check what happened:
 docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml logs --tail 100 agent-owner
 ```
 
-The assistant restarts itself up to 5 times if it crashes. It stops for good with one of these exit codes:
+Docker restarts the agent up to 5 times when it stops with an error. This includes exit codes 2 and 3 below. After the fifth time it stays stopped. Look at the exit code first:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml ps -a
+```
+
+Then find your case:
 
 - **Exit code 2: WhatsApp logged this device out.** You removed the linked device, or WhatsApp did. Delete the login folder `deployments/owner/auth`, start the agent again, and scan the QR code.
 
@@ -204,12 +237,6 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose
 - **Exit code 3: another copy is using this WhatsApp link, or the saved session is bad.** Make sure the same person is not running on another computer or under another name. Stop the other copy. If the logs still show a session error, do the same steps as for exit code 2.
 - **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the llm-proxy or Ollama is not running.
 
-To see the exit code:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml ps -a
-```
-
 ## Encryption at rest
 
 The folder `deployments/` holds your chats and your WhatsApp login. Encrypt the disk it lives on.
@@ -219,9 +246,13 @@ The folder `deployments/` holds your chats and your WhatsApp login. Encrypt the 
 
 This protects you if a disk or laptop is stolen, or if someone gets at the host while it is powered off. It does not protect against the person who runs the server. That person can still read everything while it runs.
 
+## Keep personal data private
+
+`docker-compose.override.yml` and the `deployments/` folder hold personal data (names, phone numbers, chats, WhatsApp logins). Never commit them to GitHub and never share them.
+
 ## Backups
 
-Back up each person's database and profile. Do not copy `auth/` to another person.
+Back up each person's database and profile, and your `docker-compose.override.yml`. Do not copy `auth/` to another person.
 
 ```bash
 sqlite3 deployments/owner/agent.db ".backup 'owner-agent-backup.db'"
@@ -267,7 +298,13 @@ npm run build && npm run build:proxy
 
 Tick these off after your first setup. Use "Message yourself" and a second phone or a friend as the test contact.
 
-- [ ] AI works. Start the proxy (`llm-proxy`), then check the models are downloaded:
+- [ ] AI works. On the Mac, run this. It should print a greeting:
+
+```bash
+ollama run qwen2.5:3b-instruct-q4_K_M "Say hello"
+```
+
+  Check the three models are downloaded:
 
 ```bash
 ollama list

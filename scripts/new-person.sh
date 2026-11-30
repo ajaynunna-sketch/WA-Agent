@@ -50,6 +50,19 @@ TZ=$tz
 # EMBED_MODEL=nomic-embed-text
 ENVEOF
 
+# The container runs as uid 1000 (user "node"). On Linux the folder must be writable by it.
+# macOS (Docker Desktop) handles this by itself.
+chown_note=""
+if [ "$(uname -s)" = "Linux" ]; then
+  if [ "$(id -u)" = "0" ]; then
+    chown -R 1000:1000 "$dir"
+  else
+    chown_note="  0. Linux only: let the container write to the folder (run once):
+       sudo chown -R 1000:1000 deployments/$name
+"
+  fi
+fi
+
 if [ ! -f "$override" ]; then
   printf 'services:\n' > "$override"
 fi
@@ -71,7 +84,7 @@ cat <<MSG
 Created deployments/$name/ and added agent-$name to docker-compose.override.yml.
 
 Next steps:
-  1. Start it (Mac: add -f docker-compose.mac.yml after the first -f):
+${chown_note}  1. Start it (Mac: add -f docker-compose.mac.yml after the first -f):
        docker compose -f docker-compose.yml -f docker-compose.override.yml up -d --build agent-$name
   2. Show the QR code, then scan it in WhatsApp > Settings > Linked devices:
        docker compose -f docker-compose.yml -f docker-compose.override.yml logs -f agent-$name
