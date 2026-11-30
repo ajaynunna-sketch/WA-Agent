@@ -2,7 +2,7 @@ import type { Db } from '../db/schema.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { getChat, getMessage, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { getChat, getMessage, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
 import { buildDigestPrompt } from '../llm/prompts.js';
@@ -88,7 +88,9 @@ export async function buildDigest(
   const listedSources = new Set([...waiting, ...leads, ...expected, ...stale].map((i) => i.sourceMessageId));
 
   // Period activity, split into media lines (client/tracked chats) and LLM input.
-  const recent = messagesBetween(db, period.start, period.end, MAX_LLM_MESSAGES * 3)
+  // Muted chats (profile list + chats of people labelled muted) are left out in SQL, before the limit.
+  const mutedIds = [...new Set([...profile.muted, ...listChats(db).map((c) => c.id).filter(isMuted)])];
+  const recent = messagesBetween(db, period.start, period.end, MAX_LLM_MESSAGES * 3, { excludeChatIds: mutedIds })
     .filter((m) => !m.fromMe && !isMuted(m.chatId));
   const mediaMsgs = recent.filter((m) => m.mediaType && isPriority(m.chatId) && !listedSources.has(m.id));
   const mediaIds = new Set(mediaMsgs.map((m) => m.id));

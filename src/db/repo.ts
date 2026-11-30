@@ -310,11 +310,18 @@ export function markItemStale(db: Db, id: number, at: number): void {
   db.prepare(`UPDATE items SET status = 'stale', closed_by = 'auto_expire', closed_at = ? WHERE id = ? AND status = 'open'`).run(at, id);
 }
 
-/** Messages with start <= ts <= end, newest first. */
-export function messagesBetween(db: Db, start: number, end: number, limit: number): NormalizedMessage[] {
+/**
+ * Incoming (not from_me) messages with start <= ts <= end, newest first, leaving out `excludeChatIds`
+ * (e.g. muted chats). Filtering happens before the LIMIT so excluded rows never crowd others out.
+ */
+export function messagesBetween(
+  db: Db, start: number, end: number, limit: number, opts: { excludeChatIds?: readonly string[] } = {},
+): NormalizedMessage[] {
+  const ex = [...new Set(opts.excludeChatIds ?? [])];
+  const exClause = ex.length ? ` AND m.chat_id NOT IN (${ex.map(() => '?').join(',')})` : '';
   const rows = db
-    .prepare(`${MESSAGE_SELECT} WHERE m.ts >= ? AND m.ts <= ? ORDER BY m.ts DESC, m.rowid DESC LIMIT ?`)
-    .all(start, end, limit) as Row[];
+    .prepare(`${MESSAGE_SELECT} WHERE m.ts >= ? AND m.ts <= ? AND m.from_me = 0${exClause} ORDER BY m.ts DESC, m.rowid DESC LIMIT ?`)
+    .all(start, end, ...ex, limit) as Row[];
   return rows.map(toMessage);
 }
 

@@ -136,4 +136,28 @@ describe('splitForWhatsApp', () => {
     expect(chunks.every((c) => c.length <= 10)).toBe(true);
     expect(chunks.join('')).toContain('short');
   });
+
+  it('own and muted messages cannot crowd older incoming messages out of the LLM input', async () => {
+    const MUTED = '1299@g.us';
+    const { db, llm, profile } = setup({ muted: [MUTED] });
+    upsertChat(db, { id: MUTED, type: 'group', name: 'Noisy' });
+    msg(db, { chatId: OTHER, senderJid: OTHER, text: 'old but important', ts: NOW - 20 * H });
+    for (let i = 0; i < 700; i++) msg(db, { chatId: OTHER, fromMe: true, text: `mine ${i}`, ts: NOW - 10 * H + i });
+    for (let i = 0; i < 700; i++) msg(db, { chatId: MUTED, chatType: 'group', senderJid: OTHER, text: `noise ${i}`, ts: NOW - 5 * H + i });
+    llm.queueText('• ok');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.user).toContain('old but important');
+    expect(llm.calls[0]!.user).not.toContain('noise');
+    expect(llm.calls[0]!.user).not.toContain('mine ');
+  });
+
+  it('the digest prompt includes the profile context', async () => {
+    const { db, llm, profile } = setup({ about: 'We run a web agency', definitions: { lead: 'anyone asking for a quote', urgent: '', ignore: '' } });
+    msg(db, { chatId: OTHER, senderJid: OTHER, text: 'hello', ts: NOW - H });
+    llm.queueText('• ok');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.system).toContain('We run a web agency');
+    expect(llm.calls[0]!.system).toContain('anyone asking for a quote');
+    expect(llm.calls[0]!.system).toContain('Sharma SEO');
+  });
 });

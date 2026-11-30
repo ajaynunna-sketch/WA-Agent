@@ -3,7 +3,7 @@ import { loadConfig } from '../../src/config.js';
 import { openDb } from '../../src/db/schema.js';
 import {
   closeItem, deleteMessage, getChat, getMessage, insertEmbedding, insertExpectation, insertItem,
-  listItems, listOpenExpectations, setChatTracking, upsertChat, upsertMessage,
+  listItems, listOpenExpectations, messagesBetween, setChatTracking, upsertChat, upsertMessage,
 } from '../../src/db/repo.js';
 import type { NormalizedMessage } from '../../src/types.js';
 
@@ -100,6 +100,20 @@ describe('repo contract', () => {
     expect(listOpenExpectations(db, 'c1@s.whatsapp.net')).toHaveLength(1);
     deleteMessage(db, 'm1');
     expect(listOpenExpectations(db, 'c1@s.whatsapp.net')).toHaveLength(0);
+  });
+});
+
+describe('messagesBetween', () => {
+  it('returns only incoming messages outside excluded chats, filtering before the LIMIT', () => {
+    const db = openDb(':memory:');
+    const T = 1_700_000_000_000;
+    upsertMessage(db, msg({ id: 'in1', ts: T + 1 }));
+    upsertMessage(db, msg({ id: 'in2', ts: T + 2 }));
+    for (let i = 0; i < 5; i++) upsertMessage(db, msg({ id: `me${i}`, fromMe: true, ts: T + 10 + i }));
+    for (let i = 0; i < 5; i++) upsertMessage(db, msg({ id: `mu${i}`, chatId: 'muted@g.us', chatType: 'group', ts: T + 20 + i }));
+    const got = messagesBetween(db, T, T + 100, 2, { excludeChatIds: ['muted@g.us'] });
+    expect(got.map((m) => m.id)).toEqual(['in2', 'in1']);
+    expect(messagesBetween(db, T, T + 100, 100).every((m) => !m.fromMe)).toBe(true);
   });
 });
 
