@@ -17,7 +17,7 @@ export function bareJid(jid: string): string {
 }
 
 function toSeconds(t: unknown): number {
-  if (t == null) return Date.now() / 1000;
+  if (t == null) return Math.floor(Date.now() / 1000);
   if (typeof t === 'number') return t;
   if (t && typeof t === 'object') {
     const o = t as { toNumber?: () => number; low?: number; high?: number };

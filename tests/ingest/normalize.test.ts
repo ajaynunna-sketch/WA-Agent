@@ -73,7 +73,7 @@ describe('normalize', () => {
   it('missing timestamp falls back to now', () => {
     const raw = fx('text');
     delete raw.messageTimestamp;
-    const before = Date.now();
+    const before = Math.floor(Date.now() / 1000) * 1000;
     const m = normalize(raw, OWN, false);
     if (m.kind !== 'message') throw new Error('x');
     expect(m.msg.ts).toBeGreaterThanOrEqual(before);
