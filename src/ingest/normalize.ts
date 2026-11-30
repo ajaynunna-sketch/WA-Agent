@@ -1,0 +1,100 @@
+import type { proto } from '@whiskeysockets/baileys';
+import type { MediaType, NormalizedMessage } from '../types.js';
+
+export type WaEvent =
+  | { kind: 'message'; msg: NormalizedMessage }
+  | { kind: 'delete'; id: string }
+  | { kind: 'edit'; id: string; text: string }
+  | { kind: 'ignore' };
+
+const REVOKE = 0;
+const MESSAGE_EDIT = 14;
+const IGNORE: WaEvent = { kind: 'ignore' };
+
+/** Strip the device suffix: `91xxx:5@s.whatsapp.net` -> `91xxx@s.whatsapp.net`. */
+export function bareJid(jid: string): string {
+  return jid.replace(/:\d+(?=@)/, '');
+}
+
+function toSeconds(t: unknown): number {
+  if (typeof t === 'number') return t;
+  if (t && typeof t === 'object') {
+    const o = t as { toNumber?: () => number; low?: number; high?: number };
+    if (typeof o.toNumber === 'function') return o.toNumber();
+    if (typeof o.low === 'number') return (o.high ?? 0) * 4294967296 + (o.low >>> 0);
+  }
+  return 0;
+}
+
+function unwrap(m: proto.IMessage | null | undefined): proto.IMessage | null {
+  let cur = m ?? null;
+  for (let i = 0; i < 6 && cur; i++) {
+    const inner =
+      cur.ephemeralMessage?.message ?? cur.viewOnceMessage?.message ?? cur.viewOnceMessageV2?.message ??
+      cur.viewOnceMessageV2Extension?.message ?? cur.documentWithCaptionMessage?.message ??
+      cur.editedMessage?.message;
+    if (!inner) break;
+    cur = inner;
+  }
+  return cur;
+}
+
+function ctxOf(m: proto.IMessage): proto.IContextInfo | null {
+  return (
+    m.extendedTextMessage?.contextInfo ?? m.imageMessage?.contextInfo ?? m.videoMessage?.contextInfo ??
+    m.documentMessage?.contextInfo ?? m.audioMessage?.contextInfo ?? m.stickerMessage?.contextInfo ?? null
+  );
+}
+
+export function normalize(raw: proto.IWebMessageInfo, ownJid: string, isHistory: boolean): WaEvent {
+  const key = raw.key;
+  const id = key?.id;
+  const chatId = key?.remoteJid;
+  if (!key || !id || !chatId || chatId === 'status@broadcast') return IGNORE;
+  const m = unwrap(raw.message);
+  if (!m) return IGNORE;
+
+  if (m.reactionMessage) return IGNORE;
+  if (m.protocolMessage) {
+    const p = m.protocolMessage;
+    if (p.type === REVOKE && p.key?.id) return { kind: 'delete', id: p.key.id };
+    if (p.type === MESSAGE_EDIT && p.key?.id) {
+      const em = unwrap(p.editedMessage);
+      const text = em?.conversation ?? em?.extendedTextMessage?.text ?? null;
+      return text ? { kind: 'edit', id: p.key.id, text } : IGNORE;
+    }
+    return IGNORE;
+  }
+
+  let text: string | null = null;
+  let mediaType: MediaType = null;
+  let mediaCaption: string | null = null;
+  if (m.conversation) text = m.conversation;
+  else if (m.extendedTextMessage) text = m.extendedTextMessage.text ?? null;
+  else if (m.imageMessage) { mediaType = 'image'; mediaCaption = m.imageMessage.caption || null; }
+  else if (m.videoMessage) { mediaType = 'video'; mediaCaption = m.videoMessage.caption || null; }
+  else if (m.documentMessage) { mediaType = 'document'; mediaCaption = m.documentMessage.caption || null; }
+  else if (m.audioMessage) mediaType = 'audio';
+  else if (m.stickerMessage) mediaType = 'sticker';
+  else return IGNORE;
+
+  const own = bareJid(ownJid);
+  const fromMe = !!key.fromMe;
+  const isGroup = chatId.endsWith('@g.us');
+  const senderJid = fromMe ? own : bareJid(isGroup ? (key.participant ?? chatId) : chatId);
+  const ctx = ctxOf(m);
+  const mentionsOwner =
+    (ctx?.mentionedJid ?? []).some((j) => bareJid(j) === own) ||
+    (!!ctx?.participant && bareJid(ctx.participant) === own);
+
+  return {
+    kind: 'message',
+    msg: {
+      id, chatId, chatType: isGroup ? 'group' : 'individual', chatName: null,
+      senderJid, senderName: raw.pushName ?? null, fromMe,
+      ts: toSeconds(raw.messageTimestamp) * 1000,
+      text, mediaType, mediaCaption,
+      quotedId: ctx?.stanzaId ?? null, mentionsOwner, isHistory,
+    },
+  };
+}
