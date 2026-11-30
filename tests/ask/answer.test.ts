@@ -1,0 +1,129 @@
+import { describe, it, expect } from 'vitest';
+import { openDb } from '../../src/db/schema.js';
+import { ProfileSchema } from '../../src/profile/profile.js';
+import { upsertMessage, insertEmbedding, insertItem } from '../../src/db/repo.js';
+import { searchMessages } from '../../src/search/search.js';
+import { answerQuestion, chatPointer } from '../../src/ask/answer.js';
+import { chatIdsForClient } from '../../src/ask/answer.js';
+import { FakeLlm, makeMsg, fakeEmbedding } from '../fakes.js';
+import type { NormalizedMessage } from '../../src/types.js';
+
+const G1 = '1201@g.us';
+const G2 = '1202@g.us';
+const DM = '919812345678@s.whatsapp.net';
+const NOT_FOUND = "I couldn't find anything about that in your chats.";
+
+function setup() {
+  const db = openDb(':memory:');
+  const llm = new FakeLlm();
+  const profile = ProfileSchema.parse({
+    timezone: 'Asia/Kolkata',
+    people: [{ name: 'Mr Sharma', phone: '+91 98123 45678', label: 'client' }],
+    trackedGroups: [
+      { jid: G1, name: 'Sharma Ops', client: 'Sharma Traders', purpose: 'ops' },
+      { jid: G2, name: 'Sharma Billing', client: 'Sharma Traders', purpose: 'billing' },
+    ],
+  });
+  return { db, llm, profile };
+}
+async function store(db: ReturnType<typeof openDb>, m: NormalizedMessage) {
+  upsertMessage(db, m);
+  insertEmbedding(db, m.id, fakeEmbedding(m.text ?? m.mediaCaption ?? 'media'));
+}
+const TS = Date.UTC(2026, 11, 3, 10, 12); // 3 Dec 15:42 IST
+
+describe('answerQuestion', () => {
+  it('client question spans one-to-one and tracked groups', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'proposal looks good', ts: TS }));
+    await store(db, makeMsg({ id: 'b', chatId: G1, chatType: 'group', chatName: 'Sharma Ops', senderJid: '1@s.whatsapp.net', senderName: 'Asha', text: 'proposal sent to client', ts: TS + 1 }));
+    await store(db, makeMsg({ id: 'c', chatId: G2, chatType: 'group', chatName: 'Sharma Billing', senderJid: '2@s.whatsapp.net', senderName: 'Bob', text: 'proposal invoice raised', ts: TS + 2 }));
+    await store(db, makeMsg({ id: 'd', chatId: '9199@s.whatsapp.net', chatName: 'Other', senderJid: '9199@s.whatsapp.net', text: 'proposal for someone else', ts: TS + 3 }));
+    llm.queueJson({ intent: 'search', client: 'Sharma Traders', sinceDays: null, kinds: [] });
+    llm.queueText('Yes, see [1].');
+    const out = await answerQuestion({ db, llm, profile }, 'Has Sharma Traders responded on the proposal?');
+    const textCall = llm.calls.filter((c) => c.kind === 'text')[0]!;
+    expect(textCall.user).toContain('proposal looks good');
+    expect(textCall.user).toContain('proposal sent to client');
+    expect(textCall.user).toContain('proposal invoice raised');
+    expect(textCall.user).not.toContain('someone else');
+    expect(textCall.system).toMatch(/\[n\]/);
+    expect(llm.calls.filter((c) => c.kind !== 'embed').every((c) => c.priority === 'ask')).toBe(true);
+    expect(out).toContain('Sources:');
+  });
+
+  it('answer includes Sources block with wa.me link only for individual chats', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'proposal approved', ts: TS }));
+    await store(db, makeMsg({ id: 'b', chatId: G1, chatType: 'group', chatName: 'Sharma Ops', senderJid: '1@s.whatsapp.net', senderName: 'Asha', text: 'proposal approved by sharma', ts: TS + 60_000 }));
+    llm.queueJson({ intent: 'search', client: 'Sharma', sinceDays: null, kinds: [] });
+    llm.queueText('Approved [1][2].');
+    const out = await answerQuestion({ db, llm, profile }, 'proposal?');
+    expect(out.startsWith('Approved [1][2].')).toBe(true);
+    const sources = out.slice(out.indexOf('Sources:'));
+    const lines = sources.split('\n');
+    const dm = lines.find((l) => l.includes('Mr Sharma · Mr Sharma'))!;
+    expect(dm).toContain('· 3 Dec, 15:42');
+    expect(dm).toContain('https://wa.me/919812345678');
+    const grp = lines.find((l) => l.includes('Sharma Ops'))!;
+    expect(grp).toContain('Asha');
+    expect(grp).not.toContain('wa.me');
+  });
+
+  it('returns not-found sentence when nothing matches', async () => {
+    const { db, llm, profile } = setup();
+    llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    expect(await answerQuestion({ db, llm, profile }, 'anything?')).toBe(NOT_FOUND);
+    expect(llm.calls.some((c) => c.kind === 'text')).toBe(false);
+  });
+
+  it('media-only source renders as "sent a document — open chat"', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: null, mediaType: 'document', ts: TS }));
+    insertItem(db, { chatId: DM, sourceMessageId: 'a', kind: 'request', summary: 'Review contract', openedAt: TS });
+    llm.queueJson({ intent: 'open_items', client: 'Sharma', sinceDays: null, kinds: [] });
+    llm.queueText('He sent a contract [1].');
+    const out = await answerQuestion({ db, llm, profile }, 'what does Sharma need?');
+    expect(out).toMatch(/\[1\] Mr Sharma · Mr Sharma · 3 Dec, 15:42 · https:\/\/wa\.me\/919812345678 · sent a document — open chat/);
+  });
+
+  it('open_items scoped by kinds and caps sources at 12', async () => {
+    const { db, llm, profile } = setup();
+    for (let i = 0; i < 15; i++) {
+      await store(db, makeMsg({ id: `x${i}`, chatId: G1, chatType: 'group', chatName: 'Sharma Ops', senderName: 'Asha', text: `lead ${i}`, ts: TS + i }));
+      insertItem(db, { chatId: G1, sourceMessageId: `x${i}`, kind: 'lead', summary: `lead ${i}`, openedAt: TS + i });
+    }
+    await store(db, makeMsg({ id: 'r', chatId: G1, chatType: 'group', chatName: 'Sharma Ops', text: 'a request', ts: TS }));
+    insertItem(db, { chatId: G1, sourceMessageId: 'r', kind: 'request', summary: 'a request', openedAt: TS });
+    llm.queueJson({ intent: 'open_items', client: null, sinceDays: null, kinds: ['lead'] });
+    llm.queueText('Leads.');
+    const out = await answerQuestion({ db, llm, profile }, 'any new leads?');
+    expect((out.match(/^\[\d+\]/gm) ?? []).length).toBe(12);
+    expect(out).not.toContain('a request');
+  });
+});
+
+describe('helpers', () => {
+  it('chatIdsForClient: DM by phone + tracked groups; 10-digit phone suffix-matches', () => {
+    const { db, profile } = setup();
+    upsertMessage(db, makeMsg({ chatId: DM, text: 'x' }));
+    expect(chatIdsForClient(db, profile, 'sharma').sort()).toEqual([DM, G1, G2].sort());
+    const p2 = ProfileSchema.parse({ people: [{ name: 'Mr Sharma', phone: '9812345678', label: 'client' }] });
+    expect(chatIdsForClient(db, p2, 'Sharma')).toEqual([DM]);
+    expect(chatIdsForClient(db, p2, 'Nobody')).toEqual([]);
+  });
+  it('chatPointer formats name, date and wa.me for individual only', () => {
+    expect(chatPointer({ id: '919812345678:12@s.whatsapp.net', type: 'individual', name: 'Mr Sharma' }, TS, 'Asia/Kolkata'))
+      .toBe('Mr Sharma · 3 Dec, 15:42 · https://wa.me/919812345678');
+    expect(chatPointer({ id: G1, type: 'group', name: 'Sharma Ops' }, TS, 'Asia/Kolkata')).toBe('Sharma Ops · 3 Dec, 15:42');
+  });
+  it('searchMessages filters by chat and since', async () => {
+    const { db, llm } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, text: 'budget approval', ts: 1000 }));
+    await store(db, makeMsg({ id: 'b', chatId: G1, chatType: 'group', text: 'budget approval', ts: 5000 }));
+    const r = await searchMessages(db, llm, { text: 'budget approval', chatIds: [G1] });
+    expect(r.map((m) => m.id)).toEqual(['b']);
+    const r2 = await searchMessages(db, llm, { text: 'budget approval', since: 2000 });
+    expect(r2.map((m) => m.id)).toEqual(['b']);
+  });
+});

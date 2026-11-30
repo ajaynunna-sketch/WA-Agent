@@ -150,6 +150,17 @@ export function insertEmbedding(db: Db, messageId: string, vec: number[]): void 
   })();
 }
 
+export function knnMessages(db: Db, vec: number[], limit: number): { id: string; distance: number }[] {
+  return db
+    .prepare(
+      `SELECT m.id AS id, v.distance AS distance
+       FROM (SELECT rowid, distance FROM vec_messages WHERE embedding MATCH ? AND k = ?) v
+       JOIN messages m ON m.rowid = v.rowid
+       ORDER BY v.distance`,
+    )
+    .all(Buffer.from(new Float32Array(vec).buffer), limit) as { id: string; distance: number }[];
+}
+
 // ---------- items ----------
 
 function toItem(r: Row): Item {
