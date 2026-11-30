@@ -85,6 +85,16 @@ describe('profile', () => {
     const p = { ...loadProfile(tmp()), people: [{ name: 'Asha', phone: '+91 98765-43210', label: 'vip' as const }] };
     expect(labelFor(p, '919876543210:12@s.whatsapp.net')?.label).toBe('vip');
   });
+  it('labelFor matches numbers saved without country code (suffix, >=10 digits)', () => {
+    const p = { ...loadProfile(tmp()), people: [
+      { name: 'Asha', phone: '98765 43210', label: 'client' as const },
+      { name: 'Short', phone: '43210', label: 'vip' as const },
+    ] };
+    expect(labelFor(p, '919876543210@s.whatsapp.net')).toEqual({ name: 'Asha', label: 'client' });
+    expect(labelFor(p, '919876543210:3@s.whatsapp.net')?.name).toBe('Asha');
+    expect(labelFor(p, '919876543211@s.whatsapp.net')).toBeNull();
+    expect(labelFor(p, '919999943210@s.whatsapp.net')).toBeNull(); // 5-digit phone never suffix-matches
+  });
   it('save then load round-trips', () => {
     const path = tmp();
     let p = loadProfile(path);

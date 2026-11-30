@@ -98,6 +98,19 @@ export function listPendingClassification(db: Db, limit: number): NormalizedMess
   return rows.map(toMessage);
 }
 
+export type EmbedStatus = 'none' | 'pending' | 'done';
+
+export function setEmbedStatus(db: Db, id: string, s: EmbedStatus): void {
+  db.prepare('UPDATE messages SET embed_status = ? WHERE id = ?').run(s, id);
+}
+
+export function listPendingEmbeddings(db: Db, limit: number): NormalizedMessage[] {
+  const rows = db
+    .prepare(`${MESSAGE_SELECT} WHERE m.embed_status = 'pending' ORDER BY m.ts LIMIT ?`)
+    .all(limit) as Row[];
+  return rows.map(toMessage);
+}
+
 // ---------- chats ----------
 
 export function upsertChat(db: Db, c: { id: string; type: 'individual' | 'group'; name: string | null }): void {

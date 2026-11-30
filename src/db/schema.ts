@@ -76,6 +76,11 @@ const MIGRATIONS: string[] = [
   );
   CREATE VIRTUAL TABLE vec_messages USING vec0(embedding float[768]);
   `,
+  `
+  ALTER TABLE messages ADD COLUMN embed_status TEXT NOT NULL DEFAULT 'none'
+    CHECK (embed_status IN ('none','pending','done'));
+  CREATE INDEX idx_messages_embed ON messages (embed_status, ts);
+  `,
 ];
 
 export function openDb(path: string): Db {

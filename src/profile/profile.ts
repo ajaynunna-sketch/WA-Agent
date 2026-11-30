@@ -126,6 +126,10 @@ export function labelFor(p: Profile, jidOrPhone: string): { name: string; label:
   }
   const d = digits(jidOrPhone.split('@')[0]!.replace(/:\d+$/, ''));
   if (!d) return null;
-  const person = p.people.find((x) => digits(x.phone) === d);
+  // Owners often save numbers without the country code: accept a suffix match for >=10 digits.
+  const person = p.people.find((x) => {
+    const pd = digits(x.phone);
+    return pd !== '' && (pd === d || (pd.length >= 10 && d.endsWith(pd)));
+  });
   return person ? { name: person.name, label: person.label } : null;
 }
