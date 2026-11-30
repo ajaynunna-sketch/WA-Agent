@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { openDb } from '../../src/db/schema.js';
 import {
-  deleteMessage, getChat, insertEmbedding, insertItem, setChatTracking, upsertChat, upsertMessage,
+  closeItem, deleteMessage, getChat, getMessage, insertEmbedding, insertExpectation, insertItem,
+  listItems, listOpenExpectations, setChatTracking, upsertChat, upsertMessage,
 } from '../../src/db/repo.js';
 import type { NormalizedMessage } from '../../src/types.js';
 
@@ -51,11 +52,67 @@ describe('repo', () => {
   });
 });
 
+describe('repo contract', () => {
+  it('stores the chat with the message so group type reads back', () => {
+    const db = openDb(':memory:');
+    upsertMessage(db, msg({ id: 'g', chatId: 'g1@g.us', chatType: 'group', chatName: 'Team' }));
+    const m = getMessage(db, 'g')!;
+    expect(m.chatType).toBe('group');
+    expect(m.chatName).toBe('Team');
+  });
+
+  it('getMessage round-trips fields and booleans', () => {
+    const db = openDb(':memory:');
+    const orig = msg({
+      fromMe: true, mentionsOwner: true, isHistory: true, mediaType: 'image', mediaCaption: 'cap',
+      quotedId: 'q1', text: null,
+    });
+    upsertMessage(db, orig);
+    expect(getMessage(db, 'm1')).toEqual(orig);
+    upsertMessage(db, msg({ id: 'm2' }));
+    const m2 = getMessage(db, 'm2')!;
+    expect([m2.fromMe, m2.mentionsOwner, m2.isHistory]).toEqual([false, false, false]);
+  });
+
+  it('listItems filters and closeItem records closure', () => {
+    const db = openDb(':memory:');
+    const mk = (chatId: string, kind: 'request' | 'lead', openedAt: number) =>
+      insertItem(db, { chatId, sourceMessageId: 's', kind, summary: 'x', openedAt });
+    const a = mk('a', 'request', 10);
+    const b = mk('b', 'lead', 20);
+    mk('a', 'lead', 30);
+    closeItem(db, a, 'owner_reply', 99);
+    const closed = listItems(db, { status: 'closed' });
+    expect(closed).toHaveLength(1);
+    expect(closed[0]).toMatchObject({ id: a, status: 'closed', closedAt: 99, closedBy: 'owner_reply' });
+    expect(listItems(db, { status: 'open' })).toHaveLength(2);
+    expect(listItems(db, { chatIds: ['b'] }).map((i) => i.id)).toEqual([b]);
+    expect(listItems(db, { chatIds: [] })).toEqual([]);
+    expect(listItems(db, { kind: 'lead' })).toHaveLength(2);
+    expect(listItems(db, { since: 20 })).toHaveLength(2);
+    expect(listItems(db)).toHaveLength(3);
+  });
+
+  it('deleteMessage also removes expectations', () => {
+    const db = openDb(':memory:');
+    upsertMessage(db, msg());
+    insertExpectation(db, { chatId: 'c1@s.whatsapp.net', sourceMessageId: 'm1', summary: 's', createdAt: 1 });
+    expect(listOpenExpectations(db, 'c1@s.whatsapp.net')).toHaveLength(1);
+    deleteMessage(db, 'm1');
+    expect(listOpenExpectations(db, 'c1@s.whatsapp.net')).toHaveLength(0);
+  });
+});
+
 describe('loadConfig', () => {
   it('defaults', () => {
     const c = loadConfig({});
     expect(c.backfillDays).toBe(14);
     expect(c.groupBatchMs).toBe(120000);
     expect(c.embedModel).toBe('nomic-embed-text');
+  });
+
+  it('rejects bad numeric env', () => {
+    expect(() => loadConfig({ GROUP_BATCH_MS: 'abc' })).toThrow(/GROUP_BATCH_MS/);
+    expect(() => loadConfig({ CLASSIFY_BACKFILL_DAYS: '0' })).toThrow(/CLASSIFY_BACKFILL_DAYS/);
   });
 });

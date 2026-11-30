@@ -37,18 +37,21 @@ type Row = Record<string, any>;
 // ---------- messages ----------
 
 export function upsertMessage(db: Db, m: NormalizedMessage): boolean {
-  const res = db
-    .prepare(
-      `INSERT OR IGNORE INTO messages
-       (id, chat_id, sender_jid, sender_name, from_me, ts, text, media_type, media_caption,
-        quoted_id, mentions_owner, is_history)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    )
-    .run(
-      m.id, m.chatId, m.senderJid, m.senderName, m.fromMe ? 1 : 0, m.ts, m.text, m.mediaType,
-      m.mediaCaption, m.quotedId, m.mentionsOwner ? 1 : 0, m.isHistory ? 1 : 0,
-    );
-  return res.changes > 0;
+  return db.transaction(() => {
+    upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName });
+    const res = db
+      .prepare(
+        `INSERT OR IGNORE INTO messages
+         (id, chat_id, sender_jid, sender_name, from_me, ts, text, media_type, media_caption,
+          quoted_id, mentions_owner, is_history)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        m.id, m.chatId, m.senderJid, m.senderName, m.fromMe ? 1 : 0, m.ts, m.text, m.mediaType,
+        m.mediaCaption, m.quotedId, m.mentionsOwner ? 1 : 0, m.isHistory ? 1 : 0,
+      );
+    return res.changes > 0;
+  })();
 }
 
 function toMessage(r: Row): NormalizedMessage {

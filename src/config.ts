@@ -10,9 +10,12 @@ export interface Config {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const num = (v: string | undefined, d: number): number => {
-    const n = v === undefined || v === '' ? NaN : Number(v);
-    return Number.isFinite(n) ? n : d;
+  const num = (name: string, d: number): number => {
+    const v = env[name];
+    if (v === undefined || v === '') return d;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number, got "${v}"`);
+    return n;
   };
   return {
     dataDir: env.DATA_DIR || '/data',
@@ -21,7 +24,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     modelLarge: env.LLM_MODEL_LARGE || 'qwen2.5:7b-instruct-q4_K_M',
     modelSmall: env.LLM_MODEL_SMALL || 'qwen2.5:3b-instruct-q4_K_M',
     embedModel: env.EMBED_MODEL || 'nomic-embed-text',
-    backfillDays: num(env.CLASSIFY_BACKFILL_DAYS, 14),
-    groupBatchMs: num(env.GROUP_BATCH_MS, 120000),
+    backfillDays: num('CLASSIFY_BACKFILL_DAYS', 14),
+    groupBatchMs: num('GROUP_BATCH_MS', 120000),
   };
 }

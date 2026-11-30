@@ -1,23 +1,11 @@
 {
   "name": "whatsapp-agent",
   "version": "1.0.0",
-  "description": "",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "dev": "tsx src/main.ts"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/ajaynunna-sketch/wa-agent.git"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "bugs": {
-    "url": "https://github.com/ajaynunna-sketch/wa-agent/issues"
-  },
-  "homepage": "https://github.com/ajaynunna-sketch/wa-agent#readme",
   "dependencies": {
     "@whiskeysockets/baileys": "6.7.24",
     "better-sqlite3": "13.2.0",
@@ -40,6 +28,6 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   }
 }
