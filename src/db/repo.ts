@@ -1,0 +1,234 @@
+import type { Db } from './schema.js';
+import type { Item, ItemKind, NormalizedMessage } from '../types.js';
+
+export type ClassifyStatus = 'none' | 'pending' | 'done' | 'skipped';
+
+export interface Chat {
+  id: string;
+  type: 'individual' | 'group';
+  name: string | null;
+  tracked: number;
+  client: string | null;
+  purpose: string | null;
+  label: string | null;
+}
+
+export interface Expectation {
+  id: number;
+  chatId: string;
+  sourceMessageId: string;
+  summary: string;
+  status: 'open' | 'closed';
+  createdAt: number;
+  closedAt: number | null;
+}
+
+export interface Digest {
+  id: number;
+  sentAt: number;
+  periodStart: number;
+  periodEnd: number;
+  trial: boolean;
+  content: string;
+}
+
+type Row = Record<string, any>;
+
+// ---------- messages ----------
+
+export function upsertMessage(db: Db, m: NormalizedMessage): boolean {
+  const res = db
+    .prepare(
+      `INSERT OR IGNORE INTO messages
+       (id, chat_id, sender_jid, sender_name, from_me, ts, text, media_type, media_caption,
+        quoted_id, mentions_owner, is_history)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      m.id, m.chatId, m.senderJid, m.senderName, m.fromMe ? 1 : 0, m.ts, m.text, m.mediaType,
+      m.mediaCaption, m.quotedId, m.mentionsOwner ? 1 : 0, m.isHistory ? 1 : 0,
+    );
+  return res.changes > 0;
+}
+
+function toMessage(r: Row): NormalizedMessage {
+  return {
+    id: r.id, chatId: r.chat_id, chatType: r.chat_type ?? 'individual', chatName: r.chat_name ?? null,
+    senderJid: r.sender_jid, senderName: r.sender_name, fromMe: !!r.from_me, ts: r.ts, text: r.text,
+    mediaType: r.media_type, mediaCaption: r.media_caption, quotedId: r.quoted_id,
+    mentionsOwner: !!r.mentions_owner, isHistory: !!r.is_history,
+  };
+}
+
+const MESSAGE_SELECT = `SELECT m.*, c.type AS chat_type, c.name AS chat_name
+  FROM messages m LEFT JOIN chats c ON c.id = m.chat_id`;
+
+export function getMessage(db: Db, id: string): NormalizedMessage | undefined {
+  const r = db.prepare(`${MESSAGE_SELECT} WHERE m.id = ?`).get(id) as Row | undefined;
+  return r && toMessage(r);
+}
+
+export function updateMessageText(db: Db, id: string, text: string): void {
+  db.prepare('UPDATE messages SET text = ? WHERE id = ?').run(text, id);
+}
+
+export function deleteMessage(db: Db, id: string): void {
+  db.transaction(() => {
+    const row = db.prepare('SELECT rowid AS rid FROM messages WHERE id = ?').get(id) as
+      | { rid: number }
+      | undefined;
+    if (row) db.prepare('DELETE FROM vec_messages WHERE rowid = ?').run(BigInt(row.rid));
+    db.prepare('DELETE FROM items WHERE source_message_id = ?').run(id);
+    db.prepare('DELETE FROM expectations WHERE source_message_id = ?').run(id);
+    db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  })();
+}
+
+export function setClassifyStatus(db: Db, id: string, s: ClassifyStatus): void {
+  db.prepare('UPDATE messages SET classify_status = ? WHERE id = ?').run(s, id);
+}
+
+export function listPendingClassification(db: Db, limit: number): NormalizedMessage[] {
+  const rows = db
+    .prepare(`${MESSAGE_SELECT} WHERE m.classify_status = 'pending' ORDER BY m.ts LIMIT ?`)
+    .all(limit) as Row[];
+  return rows.map(toMessage);
+}
+
+// ---------- chats ----------
+
+export function upsertChat(db: Db, c: { id: string; type: 'individual' | 'group'; name: string | null }): void {
+  db.prepare(
+    `INSERT INTO chats (id, type, name) VALUES (?,?,?)
+     ON CONFLICT(id) DO UPDATE SET type = excluded.type, name = COALESCE(excluded.name, chats.name)`,
+  ).run(c.id, c.type, c.name);
+}
+
+export function setChatTracking(db: Db, id: string, tracked: boolean, client?: string, purpose?: string): void {
+  db.prepare(
+    `UPDATE chats SET tracked = ?, client = COALESCE(?, client), purpose = COALESCE(?, purpose) WHERE id = ?`,
+  ).run(tracked ? 1 : 0, client ?? null, purpose ?? null, id);
+}
+
+export function getChat(db: Db, id: string): Chat | undefined {
+  return db.prepare('SELECT * FROM chats WHERE id = ?').get(id) as Chat | undefined;
+}
+
+export function listChats(db: Db): Chat[] {
+  return db.prepare('SELECT * FROM chats ORDER BY name').all() as Chat[];
+}
+
+// ---------- embeddings ----------
+
+export function insertEmbedding(db: Db, messageId: string, vec: number[]): void {
+  const row = db.prepare('SELECT rowid AS rid FROM messages WHERE id = ?').get(messageId) as
+    | { rid: number }
+    | undefined;
+  if (!row) throw new Error(`insertEmbedding: unknown message ${messageId}`);
+  db.transaction(() => {
+    db.prepare('DELETE FROM vec_messages WHERE rowid = ?').run(BigInt(row.rid));
+    db.prepare('INSERT INTO vec_messages (rowid, embedding) VALUES (?, ?)').run(
+      BigInt(row.rid),
+      Buffer.from(new Float32Array(vec).buffer),
+    );
+  })();
+}
+
+// ---------- items ----------
+
+function toItem(r: Row): Item {
+  return {
+    id: r.id, chatId: r.chat_id, sourceMessageId: r.source_message_id, kind: r.kind, summary: r.summary,
+    status: r.status, openedAt: r.opened_at, closedAt: r.closed_at, closedBy: r.closed_by,
+  };
+}
+
+export function insertItem(db: Db, i: Omit<Item, 'id' | 'closedAt' | 'closedBy' | 'status'>): number {
+  const res = db
+    .prepare(
+      `INSERT INTO items (chat_id, source_message_id, kind, summary, opened_at) VALUES (?,?,?,?,?)`,
+    )
+    .run(i.chatId, i.sourceMessageId, i.kind, i.summary, i.openedAt);
+  return Number(res.lastInsertRowid);
+}
+
+export function listItems(
+  db: Db,
+  f: { status?: Item['status']; chatIds?: string[]; kind?: ItemKind; since?: number } = {},
+): Item[] {
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (f.status) { where.push('status = ?'); args.push(f.status); }
+  if (f.kind) { where.push('kind = ?'); args.push(f.kind); }
+  if (f.since !== undefined) { where.push('opened_at >= ?'); args.push(f.since); }
+  if (f.chatIds) {
+    if (f.chatIds.length === 0) return [];
+    where.push(`chat_id IN (${f.chatIds.map(() => '?').join(',')})`);
+    args.push(...f.chatIds);
+  }
+  const sql = `SELECT * FROM items ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY opened_at, id`;
+  return (db.prepare(sql).all(...args) as Row[]).map(toItem);
+}
+
+export function closeItem(db: Db, id: number, closedBy: NonNullable<Item['closedBy']>, at: number): void {
+  db.prepare(`UPDATE items SET status = 'closed', closed_by = ?, closed_at = ? WHERE id = ?`).run(closedBy, at, id);
+}
+
+// ---------- expectations ----------
+
+function toExpectation(r: Row): Expectation {
+  return {
+    id: r.id, chatId: r.chat_id, sourceMessageId: r.source_message_id, summary: r.summary,
+    status: r.status, createdAt: r.created_at, closedAt: r.closed_at,
+  };
+}
+
+export function insertExpectation(
+  db: Db,
+  e: { chatId: string; sourceMessageId: string; summary: string; createdAt: number },
+): number {
+  const res = db
+    .prepare('INSERT INTO expectations (chat_id, source_message_id, summary, created_at) VALUES (?,?,?,?)')
+    .run(e.chatId, e.sourceMessageId, e.summary, e.createdAt);
+  return Number(res.lastInsertRowid);
+}
+
+export function listOpenExpectations(db: Db, chatId: string): Expectation[] {
+  const rows = db
+    .prepare(`SELECT * FROM expectations WHERE chat_id = ? AND status = 'open' ORDER BY created_at, id`)
+    .all(chatId) as Row[];
+  return rows.map(toExpectation);
+}
+
+export function closeExpectation(db: Db, id: number, at: number): void {
+  db.prepare(`UPDATE expectations SET status = 'closed', closed_at = ? WHERE id = ?`).run(at, id);
+}
+
+// ---------- sent by agent ----------
+
+export function recordSentByAgent(db: Db, id: string): void {
+  db.prepare('INSERT OR IGNORE INTO sent_by_agent (message_id) VALUES (?)').run(id);
+}
+
+export function isSentByAgent(db: Db, id: string): boolean {
+  return db.prepare('SELECT 1 FROM sent_by_agent WHERE message_id = ?').get(id) !== undefined;
+}
+
+// ---------- digests ----------
+
+export function insertDigest(db: Db, d: Omit<Digest, 'id'>): number {
+  const res = db
+    .prepare('INSERT INTO digests (sent_at, period_start, period_end, trial, content) VALUES (?,?,?,?,?)')
+    .run(d.sentAt, d.periodStart, d.periodEnd, d.trial ? 1 : 0, d.content);
+  return Number(res.lastInsertRowid);
+}
+
+export function lastDigest(db: Db): Digest | undefined {
+  const r = db.prepare('SELECT * FROM digests ORDER BY sent_at DESC, id DESC LIMIT 1').get() as Row | undefined;
+  return (
+    r && {
+      id: r.id, sentAt: r.sent_at, periodStart: r.period_start, periodEnd: r.period_end,
+      trial: !!r.trial, content: r.content,
+    }
+  );
+}

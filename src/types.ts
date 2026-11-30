@@ -1,0 +1,22 @@
+export type Priority = 'ask' | 'digest' | 'classify' | 'backfill';
+export type MediaType = 'image' | 'video' | 'audio' | 'document' | 'sticker' | null;
+export interface NormalizedMessage {
+  id: string; chatId: string; chatType: 'individual' | 'group'; chatName: string | null;
+  senderJid: string; senderName: string | null; fromMe: boolean; ts: number; // unix ms
+  text: string | null; mediaType: MediaType; mediaCaption: string | null;
+  quotedId: string | null; mentionsOwner: boolean; isHistory: boolean;
+}
+export type ItemKind = 'request' | 'lead' | 'expected_reply';
+export interface Item { id: number; chatId: string; sourceMessageId: string; kind: ItemKind;
+  summary: string; status: 'open' | 'closed' | 'stale'; openedAt: number; closedAt: number | null;
+  closedBy: 'owner_reply' | 'team_reply' | 'command' | 'auto_expire' | null; }
+export interface LlmClient {
+  json<T>(o: { system: string; user: string; schema: import('zod').ZodType<T>; priority: Priority; size: 'small' | 'large' }): Promise<T>;
+  text(o: { system: string; user: string; priority: Priority; size: 'small' | 'large' }): Promise<string>;
+  embed(texts: string[], priority: Priority): Promise<number[][]>;
+}
+export interface WaPort {
+  ownJid: string;
+  sendToSelf(text: string): Promise<string>;            // returns sent message id
+  listGroups(): Promise<{ id: string; name: string }[]>;
+}
