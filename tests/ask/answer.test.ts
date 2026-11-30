@@ -18,7 +18,7 @@ function setup() {
   const llm = new FakeLlm();
   const profile = ProfileSchema.parse({
     timezone: 'Asia/Kolkata',
-    people: [{ name: 'Mr Sharma', phone: '+91 98123 45678', label: 'client' }],
+    people: [{ name: 'Sharma Traders', phone: '+91 98123 45678', label: 'client' }],
     trackedGroups: [
       { jid: G1, name: 'Sharma Ops', client: 'Sharma Traders', purpose: 'ops' },
       { jid: G2, name: 'Sharma Billing', client: 'Sharma Traders', purpose: 'billing' },
@@ -62,7 +62,7 @@ describe('answerQuestion', () => {
     expect(out.startsWith('Approved [1][2].')).toBe(true);
     const sources = out.slice(out.indexOf('Sources:'));
     const lines = sources.split('\n');
-    const dm = lines.find((l) => l.includes('Mr Sharma · Mr Sharma'))!;
+    const dm = lines.find((l) => l.includes('Mr Sharma · Sharma Traders'))!;
     expect(dm).toContain('· 3 Dec, 15:42');
     expect(dm).toContain('https://wa.me/919812345678');
     const grp = lines.find((l) => l.includes('Sharma Ops'))!;
@@ -84,7 +84,7 @@ describe('answerQuestion', () => {
     llm.queueJson({ intent: 'open_items', client: 'Sharma', sinceDays: null, kinds: [] });
     llm.queueText('He sent a contract [1].');
     const out = await answerQuestion({ db, llm, profile }, 'what does Sharma need?');
-    expect(out).toMatch(/\[1\] Mr Sharma · Mr Sharma · 3 Dec, 15:42 · https:\/\/wa\.me\/919812345678 · sent a document — open chat/);
+    expect(out).toMatch(/\[1\] Mr Sharma · Sharma Traders · 3 Dec, 15:42 · https:\/\/wa\.me\/919812345678 · sent a document — open chat/);
   });
 
   it('open_items scoped by kinds and caps sources at 12', async () => {
@@ -100,6 +100,21 @@ describe('answerQuestion', () => {
     const out = await answerQuestion({ db, llm, profile }, 'any new leads?');
     expect((out.match(/^\[\d+\]/gm) ?? []).length).toBe(12);
     expect(out).not.toContain('a request');
+  });
+});
+
+describe('recency', () => {
+  it('includes the newest short reply even with low similarity, in chronological order', async () => {
+    const { db, llm, profile } = setup();
+    for (let i = 0; i < 20; i++) await store(db, makeMsg({ id: `p${i}`, chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: `proposal details pricing scope ${i}`, ts: TS + i }));
+    await store(db, makeMsg({ id: 'ok', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'ok will confirm tomorrow', ts: TS + 1000 }));
+    llm.queueJson({ intent: 'search', client: 'Sharma Traders', sinceDays: null, kinds: [] });
+    llm.queueText('He will confirm [n].');
+    const out = await answerQuestion({ db, llm, profile }, 'has Sharma responded on the proposal?');
+    const user = llm.calls.find((c) => c.kind === 'text')!.user;
+    expect(user).toContain('ok will confirm tomorrow');
+    expect(user.indexOf('proposal details pricing scope 0')).toBeLessThan(user.indexOf('ok will confirm tomorrow'));
+    expect((out.match(/^\[\d+\]/gm) ?? []).length).toBeLessThanOrEqual(12);
   });
 });
 
@@ -125,5 +140,37 @@ describe('helpers', () => {
     expect(r.map((m) => m.id)).toEqual(['b']);
     const r2 = await searchMessages(db, llm, { text: 'budget approval', since: 2000 });
     expect(r2.map((m) => m.id)).toEqual(['b']);
+  });
+  it('scoped search finds scoped messages among many unrelated ones', async () => {
+    const { db, llm } = setup();
+    for (let i = 0; i < 100; i++) await store(db, makeMsg({ id: `n${i}`, chatId: DM, text: `budget approval number ${i}`, ts: 1000 + i }));
+    await store(db, makeMsg({ id: 's1', chatId: G1, chatType: 'group', text: 'totally different words', ts: 5000 }));
+    await store(db, makeMsg({ id: 's2', chatId: G1, chatType: 'group', text: 'another unrelated line', ts: 5001 }));
+    const r = await searchMessages(db, llm, { text: 'budget approval', chatIds: [G1], k: 12 });
+    expect(r.map((m) => m.id).sort()).toEqual(['s1', 's2']);
+  });
+  it('client matching does not leak across clients and asks to disambiguate', async () => {
+    const { db, llm } = setup();
+    const profile = ProfileSchema.parse({
+      people: [{ name: 'Rajesh Sharma', phone: '911111111111', label: 'client' }],
+      trackedGroups: [
+        { jid: G1, name: 'Sharma Ops', client: 'Sharma Traders', purpose: 'ops' },
+        { jid: G2, name: 'Gupta Ops', client: 'Gupta Traders', purpose: 'ops' },
+      ],
+    });
+    expect(chatIdsForClient(db, profile, 'Sharma Traders')).toEqual([G1]);
+    llm.queueJson({ intent: 'search', client: 'Sharma', sinceDays: null, kinds: [] });
+    const out = await answerQuestion({ db, llm, profile }, 'sharma?');
+    expect(out).toBe('I found more than one match for "Sharma": Sharma Traders, Rajesh Sharma. Which one did you mean?');
+    expect(llm.calls.some((c) => c.kind === 'text')).toBe(false);
+  });
+  it('matches stored chat names, and reports unknown clients without calling the LLM', async () => {
+    const { db, llm, profile } = setup();
+    upsertMessage(db, makeMsg({ chatId: '9177@s.whatsapp.net', chatName: 'Kapoor Clinic', text: 'hi' }));
+    expect(chatIdsForClient(db, profile, 'Kapoor Clinic')).toEqual(['9177@s.whatsapp.net']);
+    llm.queueJson({ intent: 'search', client: 'Mehta', sinceDays: null, kinds: [] });
+    const out = await answerQuestion({ db, llm, profile }, 'mehta?');
+    expect(out).toBe('I couldn\'t find any chats for "Mehta". Check the name, or tag them with: tag <number> as client Mehta');
+    expect(llm.calls.some((c) => c.kind === 'text')).toBe(false);
   });
 });

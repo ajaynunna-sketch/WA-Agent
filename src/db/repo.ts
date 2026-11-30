@@ -161,6 +161,39 @@ export function knnMessages(db: Db, vec: number[], limit: number): { id: string;
     .all(Buffer.from(new Float32Array(vec).buffer), limit) as { id: string; distance: number }[];
 }
 
+/** Rank only the given chats' embedded messages by cosine distance (exact scan, no global KNN). */
+export function searchScopedMessages(
+  db: Db, vec: number[], chatIds: string[], since: number | undefined, limit: number,
+): { id: string; distance: number }[] {
+  if (chatIds.length === 0) return [];
+  const args: unknown[] = [Buffer.from(new Float32Array(vec).buffer), ...chatIds];
+  let tsClause = '';
+  if (since !== undefined) { tsClause = ' AND m.ts >= ?'; args.push(since); }
+  args.push(limit);
+  return db
+    .prepare(
+      `SELECT m.id AS id, vec_distance_cosine(v.embedding, ?) AS distance
+       FROM vec_messages v JOIN messages m ON m.rowid = v.rowid
+       WHERE m.chat_id IN (${chatIds.map(() => '?').join(',')})${tsClause}
+       ORDER BY distance LIMIT ?`,
+    )
+    .all(...args) as { id: string; distance: number }[];
+}
+
+export function recentMessages(db: Db, chatId: string, limit: number): NormalizedMessage[] {
+  const rows = db
+    .prepare(`${MESSAGE_SELECT} WHERE m.chat_id = ? ORDER BY m.ts DESC, m.rowid DESC LIMIT ?`)
+    .all(chatId, limit) as Row[];
+  return rows.map(toMessage);
+}
+
+export function messagesAfter(db: Db, chatId: string, ts: number, limit: number): NormalizedMessage[] {
+  const rows = db
+    .prepare(`${MESSAGE_SELECT} WHERE m.chat_id = ? AND m.ts > ? ORDER BY m.ts, m.rowid LIMIT ?`)
+    .all(chatId, ts, limit) as Row[];
+  return rows.map(toMessage);
+}
+
 // ---------- items ----------
 
 function toItem(r: Row): Item {

@@ -3,7 +3,7 @@ import type { Db } from '../db/schema.js';
 import type { ItemKind, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { getChat, getMessage, listChats, listItems } from '../db/repo.js';
+import { getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
 import { searchMessages } from '../search/search.js';
 import { NOT_FOUND_ANSWER, buildAnswerPrompt, buildAskIntentPrompt, type AskSource } from '../llm/prompts.js';
 
@@ -42,29 +42,58 @@ function pointerParts(chat: { id: string; type: 'individual' | 'group'; name: st
   };
 }
 
-export function chatIdsForClient(db: Db, profile: Profile, clientName: string): string[] {
-  const q = clientName.trim().toLowerCase();
-  if (!q) return [];
-  const ids = new Set<string>();
-  const matches = (s: string): boolean => {
-    const l = s.trim().toLowerCase();
-    return l !== '' && (l.includes(q) || q.includes(l));
+const GENERIC = new Set(['traders', 'trading', 'enterprises', 'enterprise', 'solutions', 'services', 'agency', 'pvt', 'ltd', 'private', 'limited', 'company', 'co', 'group', 'india', 'the']);
+const words = (x: string): string[] => x.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+function nameMatcher(q: string): { exact: (c: string) => boolean; loose: (c: string) => boolean } {
+  const ql = q.trim().toLowerCase();
+  const need = words(q).filter((t) => t.length >= 3 && !GENERIC.has(t));
+  return {
+    exact: (c) => c.trim().toLowerCase() === ql,
+    loose: (c) => { const cw = words(c); return need.length > 0 && need.every((t) => cw.includes(t)); },
   };
-  const tokens = (x: string): string[] => x.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [];
-  const qTokens = tokens(q);
-  const personMatches = (name: string): boolean => matches(name) || tokens(name).some((t) => qTokens.includes(t));
-  for (const g of profile.trackedGroups) if (matches(g.client)) ids.add(g.jid);
-  for (const p of profile.people) {
-    if (!personMatches(p.name)) continue;
-    const d = digitsOf(p.phone);
-    if (!d) continue;
-    if (d.length === 10) {
-      for (const c of listChats(db)) if (c.type === 'individual' && jidDigits(c.id).endsWith(d)) ids.add(c.id);
-    } else {
-      ids.add(`${d}@s.whatsapp.net`);
+}
+
+interface Entity { name: string; ids: Set<string> }
+
+function personIds(db: Db, phone: string): string[] {
+  const d = digitsOf(phone);
+  if (!d) return [];
+  if (d.length === 10) return listChats(db).filter((c) => c.type === 'individual' && jidDigits(c.id).endsWith(d)).map((c) => c.id);
+  return [`${d}@s.whatsapp.net`];
+}
+
+export type ClientResolution = { ids: string[] } | { ambiguous: string[]; ids: string[] };
+
+export function resolveClient(db: Db, profile: Profile, clientName: string): ClientResolution {
+  if (!clientName.trim()) return { ids: [] };
+  const m = nameMatcher(clientName);
+  const entities = (cands: { name: string; ids: string[] }[]): Entity[] => {
+    const by = new Map<string, Entity>();
+    for (const c of cands) {
+      const e = by.get(c.name.trim().toLowerCase()) ?? { name: c.name, ids: new Set<string>() };
+      c.ids.forEach((i) => e.ids.add(i));
+      by.set(c.name.trim().toLowerCase(), e);
     }
+    return [...by.values()];
+  };
+  const pick = (all: Entity[]): Entity[] => {
+    const ex = all.filter((e) => m.exact(e.name));
+    return ex.length ? ex : all.filter((e) => m.loose(e.name));
+  };
+  let found = pick(entities([
+    ...profile.trackedGroups.map((g) => ({ name: g.client, ids: [g.jid] })),
+    ...profile.people.map((p) => ({ name: p.name, ids: personIds(db, p.phone) })),
+  ]));
+  if (found.length === 0) {
+    found = pick(entities(listChats(db).filter((c) => c.name).map((c) => ({ name: c.name!, ids: [c.id] }))));
   }
-  return [...ids];
+  const ids = [...new Set(found.flatMap((e) => [...e.ids]))];
+  return found.length > 1 ? { ambiguous: found.map((e) => e.name), ids } : { ids };
+}
+
+export function chatIdsForClient(db: Db, profile: Profile, clientName: string): string[] {
+  return resolveClient(db, profile, clientName).ids;
 }
 
 function senderOf(m: NormalizedMessage, profile: Profile): string {
@@ -81,26 +110,49 @@ export async function answerQuestion(
   const intent = await llm.json({ ...ip, schema: Intent, priority: 'ask', size: 'small' });
 
   const client = intent.client?.trim() || null;
-  const scope = client ? chatIdsForClient(db, profile, client) : undefined;
+  let scope: string[] | undefined;
+  if (client) {
+    const r = resolveClient(db, profile, client);
+    if ('ambiguous' in r) {
+      return `I found more than one match for "${client}": ${r.ambiguous.join(', ')}. Which one did you mean?`;
+    }
+    if (r.ids.length === 0) {
+      return `I couldn't find any chats for "${client}". Check the name, or tag them with: tag <number> as client ${client}`;
+    }
+    scope = r.ids;
+  }
   const since = intent.sinceDays ? now - intent.sinceDays * DAY_MS : undefined;
 
-  const gathered = new Map<string, { m: NormalizedMessage; note?: string }>();
-  if (!(scope && scope.length === 0)) {
-    if (intent.intent === 'open_items') {
-      const kinds: (ItemKind | undefined)[] = intent.kinds.length ? intent.kinds : [undefined];
-      for (const kind of kinds) {
-        for (const it of listItems(db, { status: 'open', chatIds: scope, kind, since })) {
-          const m = getMessage(db, it.sourceMessageId);
-          if (m && !gathered.has(m.id)) gathered.set(m.id, { m, note: `${it.kind}: ${it.summary}` });
-        }
-      }
-    } else {
-      for (const m of await searchMessages(db, llm, { text: question, chatIds: scope, since, k: MAX_SOURCES })) {
-        if (!gathered.has(m.id)) gathered.set(m.id, { m });
+  const recents = scope
+    ? scope.flatMap((id) => recentMessages(db, id, 5)).sort((a, b) => b.ts - a.ts)
+    : [];
+  const hits: { m: NormalizedMessage; note?: string }[] = [];
+  const after: { m: NormalizedMessage }[] = [];
+  if (intent.intent === 'open_items') {
+    const kinds: (ItemKind | undefined)[] = intent.kinds.length ? intent.kinds : [undefined];
+    for (const kind of kinds) {
+      for (const it of listItems(db, { status: 'open', chatIds: scope, kind, since })) {
+        const m = getMessage(db, it.sourceMessageId);
+        if (!m) continue;
+        hits.push({ m, note: `${it.kind}: ${it.summary}` });
+        if (scope) for (const a of messagesAfter(db, it.chatId, m.ts, 3)) after.push({ m: a });
       }
     }
+  } else {
+    for (const m of await searchMessages(db, llm, { text: question, chatIds: scope, since, k: MAX_SOURCES })) hits.push({ m });
   }
-  const picked = [...gathered.values()].slice(0, MAX_SOURCES);
+  const gathered = new Map<string, { m: NormalizedMessage; note?: string }>();
+  const add = (e: { m: NormalizedMessage; note?: string }): void => {
+    const prev = gathered.get(e.m.id);
+    if (prev) { prev.note ??= e.note; return; }
+    if (gathered.size < MAX_SOURCES) gathered.set(e.m.id, { ...e });
+  };
+  // Priority: newest messages first so a fresh short reply is never crowded out, then hits, then follow-ups.
+  recents.slice(0, 4).forEach((m) => add({ m }));
+  hits.forEach(add);
+  after.forEach(add);
+  recents.slice(4).forEach((m) => add({ m }));
+  const picked = [...gathered.values()].sort((a, b) => a.m.ts - b.m.ts);
   if (picked.length === 0) return NOT_FOUND_ANSWER;
 
   const lines = picked.map(({ m }, i) => {
