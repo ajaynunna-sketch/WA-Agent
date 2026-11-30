@@ -32,16 +32,37 @@ export function nextBackoff(prev: number): number {
 /** What to do when the connection closes with a given status code. */
 export type DisconnectAction = { kind: 'reconnect' } | { kind: 'exit'; exitCode: number; message: string };
 
-export function disconnectAction(statusCode: number | undefined): DisconnectAction {
+/** Consecutive 500s (with no 'open' since) after which we give up, if the session never opened in this process. */
+export const BAD_SESSION_GIVE_UP = 10;
+
+export interface DisconnectContext {
+  /** Consecutive closes with status 500, including this one, since the last 'open'. */
+  badSessionStreak: number;
+  /** Whether the connection has reached 'open' at least once in this process. */
+  everOpened: boolean;
+}
+
+/**
+ * Baileys 6.7.24 reports every WebSocket error and every unknown stream error as 500 (badSession)
+ * (Utils/generics.js getCodeFromWSError / getErrorCodeFromStreamError), so a Wi-Fi change or a
+ * sleep/wake looks like a "bad session". 500 therefore reconnects with backoff; we only give up on
+ * it when it repeats BAD_SESSION_GIVE_UP times and the session never opened in this process.
+ */
+export function disconnectAction(
+  statusCode: number | undefined, ctx: DisconnectContext = { badSessionStreak: 1, everOpened: true },
+): DisconnectAction {
   switch (statusCode) {
     case DisconnectReason.loggedOut:
       return { kind: 'exit', exitCode: 2, message: 'LOGGED OUT — re-link required' };
     case DisconnectReason.connectionReplaced:
       return { kind: 'exit', exitCode: 3, message: 'Another instance is using this WhatsApp link' };
-    case DisconnectReason.badSession:
-      return { kind: 'exit', exitCode: 3, message: 'Bad WhatsApp session — re-link required' };
     case DisconnectReason.multideviceMismatch:
       return { kind: 'exit', exitCode: 3, message: 'WhatsApp multi-device mismatch — re-link required' };
+    case DisconnectReason.badSession:
+      if (!ctx.everOpened && ctx.badSessionStreak >= BAD_SESSION_GIVE_UP) {
+        return { kind: 'exit', exitCode: 3, message: `WhatsApp connection failed ${ctx.badSessionStreak} times in a row and never opened — the saved session may be bad` };
+      }
+      return { kind: 'reconnect' };
     default:
       return { kind: 'reconnect' };
   }
@@ -122,7 +143,7 @@ export interface BaileysOptions {
   /** Called with each outgoing message id before it is sent (the app records it as sent-by-agent). */
   onBeforeSend?: (id: string) => void;
   /**
-   * Called when the session cannot continue (logged out: 2; replaced / bad session / mismatch: 3).
+   * Called when the session cannot continue (logged out: 2; replaced / mismatch / repeated 500s that never opened: 3).
    * Defaults to logging fatal and exiting with that code.
    */
   onFatal?: (exitCode: number, message: string) => void;
@@ -141,6 +162,8 @@ export async function createBaileysWa(
   let sock: WASocket | null = null;
   let own: OwnIds | null = null;
   let backoff = 0;
+  let badSessionStreak = 0;
+  let everOpened = false;
   let closed = false;
   let retryTimer: NodeJS.Timeout | null = null;
   // Credential saves are chained so they never overlap; close() and fatal exits wait for them.
@@ -183,6 +206,8 @@ export async function createBaileysWa(
       }
       if (u.connection === 'open') {
         backoff = 0;
+        badSessionStreak = 0;
+        everOpened = true;
         if (!s.user?.id) return;
         const ids = ownIdsFrom({ id: jidNormalizedUser(s.user.id), lid: s.user.lid });
         if (own && own.jid !== ids.jid) log.error('connected account differs from the first one; sends are blocked');
@@ -196,7 +221,8 @@ export async function createBaileysWa(
         if (sock === s) sock = null;
         const code = (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
         if (closed) return;
-        const action = disconnectAction(code);
+        badSessionStreak = code === DisconnectReason.badSession ? badSessionStreak + 1 : 0;
+        const action = disconnectAction(code, { badSessionStreak, everOpened });
         if (action.kind === 'exit') { closed = true; fatal(action.exitCode, action.message); return; }
         backoff = nextBackoff(backoff);
         log.warn({ code, retryInMs: backoff }, 'connection closed, reconnecting');

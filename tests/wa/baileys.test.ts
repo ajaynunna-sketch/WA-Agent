@@ -69,14 +69,25 @@ describe('nextBackoff', () => {
 });
 
 describe('disconnectAction', () => {
-  it('exits on logout (2) and on replaced / bad session / mismatch (3); reconnects otherwise', () => {
+  it('exits on logout (2) and on replaced / mismatch (3); reconnects otherwise', () => {
     expect(disconnectAction(DisconnectReason.loggedOut)).toEqual({ kind: 'exit', exitCode: 2, message: 'LOGGED OUT — re-link required' });
     expect(disconnectAction(DisconnectReason.connectionReplaced)).toEqual({ kind: 'exit', exitCode: 3, message: 'Another instance is using this WhatsApp link' });
-    expect(disconnectAction(DisconnectReason.badSession)).toMatchObject({ kind: 'exit', exitCode: 3 });
     expect(disconnectAction(DisconnectReason.multideviceMismatch)).toMatchObject({ kind: 'exit', exitCode: 3 });
-    for (const c of [DisconnectReason.restartRequired, DisconnectReason.connectionLost, DisconnectReason.connectionClosed, undefined]) {
+    for (const c of [DisconnectReason.restartRequired, DisconnectReason.connectionLost, DisconnectReason.connectionClosed, 403, 503, undefined]) {
       expect(disconnectAction(c)).toEqual({ kind: 'reconnect' });
     }
+  });
+
+  it('reconnects on 500 (Baileys maps every WebSocket error and unknown stream error to badSession)', () => {
+    expect(disconnectAction(DisconnectReason.badSession)).toEqual({ kind: 'reconnect' });
+    // Even many in a row, once the session has opened in this process (Wi-Fi changes, sleep/wake).
+    expect(disconnectAction(DisconnectReason.badSession, { badSessionStreak: 50, everOpened: true })).toEqual({ kind: 'reconnect' });
+    expect(disconnectAction(DisconnectReason.badSession, { badSessionStreak: 9, everOpened: false })).toEqual({ kind: 'reconnect' });
+  });
+
+  it('exits 3 after 10 consecutive 500s without ever reaching open in this process', () => {
+    expect(disconnectAction(DisconnectReason.badSession, { badSessionStreak: 10, everOpened: false }))
+      .toMatchObject({ kind: 'exit', exitCode: 3 });
   });
 });
 

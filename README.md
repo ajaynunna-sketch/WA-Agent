@@ -234,7 +234,9 @@ rm -r deployments/owner/auth
 docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml up -d agent-owner
 ```
 
-- **Exit code 3: another copy is using this WhatsApp link, or the saved session is bad.** Make sure the same person is not running on another computer or under another name. Stop the other copy. If the logs still show a session error, do the same steps as for exit code 2.
+- **Exit code 3: another copy is using this WhatsApp link, or WhatsApp could not use this session.** Make sure the same person is not running on another computer or under another name. Stop the other copy. The agent also stops with code 3 if the link reports a device mismatch, or if it fails to connect 10 times in a row without ever connecting since it started. In those cases, do the same steps as for exit code 2.
+
+Network problems (Wi-Fi changes, the Mac going to sleep, a router restart) do not stop the agent. WhatsApp reports them as a "bad session" error (code 500), but the agent just reconnects, waiting up to a minute between tries. You do not need to re-link for them.
 - **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the llm-proxy or Ollama is not running.
 
 ## Encryption at rest
