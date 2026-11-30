@@ -187,4 +187,21 @@ describe('helpers', () => {
     const out = await answerQuestion({ db, llm, profile }, 'sharma?');
     expect(out).not.toMatch(/more than one match|couldn't find any chats/);
   });
+  it('@lid individual chat: wa.me link uses the stored phone JID; no phone JID means no link', async () => {
+    expect(chatPointer({ id: '77777@lid', type: 'individual', name: 'Asha' }, TS, 'Asia/Kolkata')).toBe('Asha · 3 Dec, 15:42');
+    expect(chatPointer({ id: '77777@lid', type: 'individual', name: 'Asha', phoneJid: '919812345678@s.whatsapp.net' }, TS, 'Asia/Kolkata'))
+      .toBe('Asha · 3 Dec, 15:42 · https://wa.me/919812345678');
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'L1', chatId: '77777@lid', chatName: null, senderJid: '919812345678@s.whatsapp.net', chatPhoneJid: '919812345678@s.whatsapp.net', text: 'proposal looks good', ts: TS }));
+    await store(db, makeMsg({ id: 'L2', chatId: '88888@lid', chatName: 'No Phone', senderJid: '88888@lid', senderName: 'Zed', text: 'proposal question', ts: TS + 1 }));
+    // the client saved by phone resolves to the @lid chat via its phone JID
+    expect(chatIdsForClient(db, profile, 'Sharma Traders')).toContain('77777@lid');
+    llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    llm.queueText('See [1].');
+    const out = await answerQuestion({ db, llm, profile }, 'proposal?');
+    expect(out).toContain('https://wa.me/919812345678');
+    expect(out).toContain('Sharma Traders'); // sender labelled from the phone JID
+    expect(out).not.toContain('wa.me/88888');
+    expect(out).not.toContain('wa.me/77777');
+  });
 });

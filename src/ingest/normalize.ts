@@ -95,7 +95,19 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly 
   const isOwn = (j: string): boolean => ownIds.includes(bareJid(j));
   const fromMe = !!key.fromMe;
   const isGroup = chatId.endsWith('@g.us');
-  const senderJid = fromMe ? own : bareJid(isGroup ? (key.participant ?? chatId) : chatId);
+  // WhatsApp may address people by LID (`…@lid`); Baileys then gives the phone JID as
+  // key.participantPn (groups) / key.senderPn (individual chats). Prefer the phone JID for the
+  // sender so profile labels (team, client, …) match. The chat id stays as Baileys keys it.
+  const k = key as proto.IMessageKey & { participantPn?: string | null; senderPn?: string | null };
+  const isLid = (j: string | null | undefined): boolean => !!j && bareJid(j).endsWith('@lid');
+  const pn = (j: string | null | undefined): string | null => (j && !isLid(j) ? bareJid(j) : null);
+  const chatPhoneJid = !isGroup && isLid(chatId) && !fromMe ? pn(k.senderPn) : null;
+  let senderJid: string;
+  if (fromMe) senderJid = own;
+  else if (isGroup) {
+    const participant = key.participant ?? chatId;
+    senderJid = (isLid(participant) ? pn(k.participantPn) : null) ?? bareJid(participant);
+  } else senderJid = chatPhoneJid ?? bareJid(chatId);
   const ctx = ctxOf(m);
   const mentionsOwner =
     (ctx?.mentionedJid ?? []).some(isOwn) ||
@@ -109,6 +121,7 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly 
       ts: toSeconds(raw.messageTimestamp) * 1000,
       text, mediaType, mediaCaption,
       quotedId: ctx?.stanzaId ?? null, mentionsOwner, isHistory,
+      ...(chatPhoneJid ? { chatPhoneJid } : {}),
     },
   };
 }

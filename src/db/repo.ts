@@ -11,6 +11,8 @@ export interface Chat {
   client: string | null;
   purpose: string | null;
   label: string | null;
+  /** Phone JID of an individual chat keyed by LID, when known (wa.me links, profile labels). */
+  phone_jid: string | null;
 }
 
 export interface Expectation {
@@ -38,7 +40,7 @@ type Row = Record<string, any>;
 
 export function upsertMessage(db: Db, m: NormalizedMessage): boolean {
   return db.transaction(() => {
-    upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName });
+    upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName, phoneJid: m.chatPhoneJid ?? null });
     const res = db
       .prepare(
         `INSERT OR IGNORE INTO messages
@@ -60,10 +62,11 @@ function toMessage(r: Row): NormalizedMessage {
     senderJid: r.sender_jid, senderName: r.sender_name, fromMe: !!r.from_me, ts: r.ts, text: r.text,
     mediaType: r.media_type, mediaCaption: r.media_caption, quotedId: r.quoted_id,
     mentionsOwner: !!r.mentions_owner, isHistory: !!r.is_history,
+    ...(r.chat_phone_jid ? { chatPhoneJid: r.chat_phone_jid as string } : {}),
   };
 }
 
-const MESSAGE_SELECT = `SELECT m.*, c.type AS chat_type, c.name AS chat_name
+const MESSAGE_SELECT = `SELECT m.*, c.type AS chat_type, c.name AS chat_name, c.phone_jid AS chat_phone_jid
   FROM messages m LEFT JOIN chats c ON c.id = m.chat_id`;
 
 export function getMessage(db: Db, id: string): NormalizedMessage | undefined {
@@ -113,11 +116,20 @@ export function listPendingEmbeddings(db: Db, limit: number): NormalizedMessage[
 
 // ---------- chats ----------
 
-export function upsertChat(db: Db, c: { id: string; type: 'individual' | 'group'; name: string | null }): void {
+export function upsertChat(
+  db: Db, c: { id: string; type: 'individual' | 'group'; name: string | null; phoneJid?: string | null },
+): void {
   db.prepare(
-    `INSERT INTO chats (id, type, name) VALUES (?,?,?)
-     ON CONFLICT(id) DO UPDATE SET type = excluded.type, name = COALESCE(excluded.name, chats.name)`,
-  ).run(c.id, c.type, c.name);
+    `INSERT INTO chats (id, type, name, phone_jid) VALUES (?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET type = excluded.type, name = COALESCE(excluded.name, chats.name),
+       phone_jid = COALESCE(excluded.phone_jid, chats.phone_jid)`,
+  ).run(c.id, c.type, c.name, c.phoneJid ?? null);
+}
+
+/** The phone JID to use for labels / links of a chat: its stored phone JID, else the id unless it is a LID. */
+export function chatPhoneJid(chat: { id: string; phone_jid?: string | null } | undefined, id: string): string | null {
+  if (chat?.phone_jid) return chat.phone_jid;
+  return id.endsWith('@lid') ? null : id;
 }
 
 export function setChatTracking(db: Db, id: string, tracked: boolean, client?: string, purpose?: string): void {

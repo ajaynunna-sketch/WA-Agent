@@ -2,7 +2,7 @@ import type { Db } from '../db/schema.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { getChat, getMessage, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { chatPhoneJid, getChat, getMessage, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
 import { buildDigestPrompt } from '../llm/prompts.js';
@@ -57,9 +57,15 @@ export async function buildDigest(
     if (!chatCache.has(id)) chatCache.set(id, getChat(db, id));
     return chatCache.get(id);
   };
-  const isMuted = (id: string): boolean => profile.muted.includes(id) || labelFor(profile, id)?.label === 'muted';
+  // Chats keyed by LID are labelled / muted / linked through their stored phone JID.
+  const phoneOf = (id: string): string | null => chatPhoneJid(chatOf(id), id);
+  const labelOf = (id: string) => { const pj = phoneOf(id); return pj ? labelFor(profile, pj) : null; };
+  const isMuted = (id: string): boolean => {
+    const pj = phoneOf(id);
+    return profile.muted.includes(id) || (!!pj && profile.muted.includes(pj)) || labelOf(id)?.label === 'muted';
+  };
   const isPriority = (id: string): boolean => {
-    const l = labelFor(profile, id)?.label;
+    const l = labelOf(id)?.label;
     return l === 'client' || l === 'vip' || !!chatOf(id)?.tracked;
   };
   const chatLabel = (id: string, fallback?: NormalizedMessage): string => {
@@ -67,10 +73,11 @@ export async function buildDigest(
     const g = profile.trackedGroups.find((x) => x.jid === id);
     const client = g?.client ?? (c?.tracked ? c.client : null);
     if (client) return `${client} · ${g?.purpose ?? c?.purpose ?? 'tracked'} group`;
-    const l = labelFor(profile, id);
+    const l = labelOf(id);
     if (l) return l.name;
     return pointerParts(
-      { id, type: c?.type ?? fallback?.chatType ?? 'individual', name: c?.name ?? fallback?.chatName ?? null }, 0, profile.timezone,
+      { id, type: c?.type ?? fallback?.chatType ?? 'individual', name: c?.name ?? fallback?.chatName ?? null, phoneJid: phoneOf(id) },
+      0, profile.timezone,
     ).name;
   };
   const itemLine = (i: Item): string => `• ${chatLabel(i.chatId)}: ${i.summary} — ${relAge(now - i.openedAt)}`;
@@ -132,7 +139,7 @@ export async function buildDigest(
   }
   for (const m of [...mediaMsgs].sort((a, b) => a.ts - b.ts)) {
     const c = chatOf(m.chatId);
-    const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null }, m.ts, profile.timezone);
+    const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null, phoneJid: phoneOf(m.chatId) }, m.ts, profile.timezone);
     elseLines.push(`• ${chatLabel(m.chatId, m)} sent ${/^[aeiou]/.test(m.mediaType!) ? 'an' : 'a'} ${m.mediaType} at ${hhmm(m.ts, profile.timezone)} — open chat${link ? ` ${link}` : ''}`);
   }
   section('*Everything else*', elseLines);

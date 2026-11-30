@@ -5,6 +5,8 @@ export interface NormalizedMessage {
   senderJid: string; senderName: string | null; fromMe: boolean; ts: number; // unix ms
   text: string | null; mediaType: MediaType; mediaCaption: string | null;
   quotedId: string | null; mentionsOwner: boolean; isHistory: boolean;
+  /** For an individual chat addressed by LID (`…@lid`): the contact's phone JID, when WhatsApp gave it. */
+  chatPhoneJid?: string | null;
 }
 export type ItemKind = 'request' | 'lead' | 'expected_reply';
 export interface Item { id: number; chatId: string; sourceMessageId: string; kind: ItemKind;

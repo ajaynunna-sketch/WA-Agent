@@ -7,7 +7,8 @@ import { GroupBatcher } from '../../src/ingest/batcher.js';
 import { getChat, getMessage, listItems, setChatTracking } from '../../src/db/repo.js';
 import { LlmFormatError } from '../../src/llm/client.js';
 import { FakeLlm, makeMsg } from '../fakes.js';
-import type { WaEvent } from '../../src/ingest/normalize.js';
+import { normalize, type WaEvent } from '../../src/ingest/normalize.js';
+import type { proto } from '@whiskeysockets/baileys';
 import type { NormalizedMessage } from '../../src/types.js';
 
 const GROUP = '1203@g.us';
@@ -157,6 +158,30 @@ describe('pipeline', () => {
     llm.queueJson({ results: [{ messageId: live.id, kind: 'none', summary: '' }] });
     await p.handle(ev(live));
     expect(classifyCalls().at(-1)!.priority).toBe('classify');
+  });
+
+  it('a team member posting from an @lid participant (with participantPn) is recognised as team', async () => {
+    const { db, p, llm, classifyCalls } = setup({ people: [{ name: 'Ravi', phone: '+91 99999 11111', label: 'team' }] });
+    await p.handle(ev(fresh({ chatId: GROUP, chatType: 'group', text: 'seed' })));
+    setChatTracking(db, GROUP, true);
+    const raw = {
+      key: { remoteJid: GROUP, fromMe: false, id: 'LID1', participant: '55555@lid', participantPn: '919999911111@s.whatsapp.net' },
+      pushName: 'Ravi', messageTimestamp: Math.floor((NOW - 1000) / 1000), message: { conversation: 'Sent the logo files to the client' },
+    } as unknown as proto.IWebMessageInfo;
+    const e = normalize(raw, ['910000000000@s.whatsapp.net'], false);
+    llm.queueJson({ expectsReply: false, summary: '', addressesItemIds: [] });
+    await p.handle(e);
+    // routed as own/team (close-items prompt), not batched as a client message
+    expect(classifyCalls()).toHaveLength(1);
+    expect(classifyCalls()[0]!.user).toContain('Open items in this chat');
+    expect(status(db, 'LID1').s).toBe('done');
+  });
+
+  it('muting a phone number also mutes its @lid-addressed chat', async () => {
+    const { db, p, classifyCalls } = setup({ muted: ['919812345678@s.whatsapp.net'] });
+    await p.handle(ev(fresh({ chatId: '77777@lid', senderJid: '919812345678@s.whatsapp.net', chatPhoneJid: '919812345678@s.whatsapp.net', text: 'Please send the quote' })));
+    expect(classifyCalls()).toHaveLength(0);
+    expect(getChat(db, '77777@lid')).toMatchObject({ phone_jid: '919812345678@s.whatsapp.net' });
   });
 
   it('muted chats are stored but skipped', async () => {

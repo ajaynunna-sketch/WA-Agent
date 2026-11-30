@@ -14,6 +14,29 @@ function msgOf(n: string, history = false) {
   return e.msg;
 }
 
+describe('normalize: @lid addressing', () => {
+  const base = (key: Record<string, unknown>) => ({
+    key: { fromMe: false, id: 'L1', ...key }, pushName: 'Ravi', messageTimestamp: 1700000000,
+    message: { conversation: 'Logo files sent to the client' },
+  }) as unknown as proto.IWebMessageInfo;
+
+  it('group message from an @lid participant uses participantPn as the sender', () => {
+    const e = normalize(base({ remoteJid: '1203@g.us', participant: '55555:3@lid', participantPn: '919999911111:3@s.whatsapp.net' }), OWN, false);
+    expect(e).toMatchObject({ kind: 'message', msg: { chatId: '1203@g.us', senderJid: '919999911111@s.whatsapp.net' } });
+  });
+  it('group message from an @lid participant without a PN keeps the LID', () => {
+    const e = normalize(base({ remoteJid: '1203@g.us', participant: '55555:3@lid' }), OWN, false);
+    expect(e).toMatchObject({ msg: { senderJid: '55555@lid' } });
+  });
+  it('@lid individual chat keeps the LID chat id but records the phone JID from senderPn', () => {
+    const e = normalize(base({ remoteJid: '77777@lid', senderPn: '919812345678@s.whatsapp.net' }), OWN, false);
+    expect(e).toMatchObject({ msg: { chatId: '77777@lid', senderJid: '919812345678@s.whatsapp.net', chatPhoneJid: '919812345678@s.whatsapp.net' } });
+    const none = normalize(base({ remoteJid: '77777@lid' }), OWN, false);
+    expect(none).toMatchObject({ msg: { chatId: '77777@lid', senderJid: '77777@lid' } });
+    expect(none.kind === 'message' && none.msg.chatPhoneJid).toBeFalsy();
+  });
+});
+
 describe('normalize', () => {
   it('plain text', () => {
     expect(msgOf('text')).toEqual({

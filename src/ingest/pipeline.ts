@@ -56,7 +56,7 @@ export function createPipeline(deps: PipelineDeps): {
 
   function route(m: NormalizedMessage): Route {
     const profile = deps.profile();
-    if (profile.muted.includes(m.chatId)) return 'skip';
+    if (profile.muted.includes(m.chatId) || (m.chatPhoneJid && profile.muted.includes(m.chatPhoneJid))) return 'skip';
     if (!shouldClassify(m)) return 'skip';
     if (m.isHistory && m.ts < now() - cfg.backfillDays * DAY_MS) return 'skip';
     if (m.fromMe || isTeam(profile, m.senderJid)) return 'own';
@@ -91,7 +91,7 @@ export function createPipeline(deps: PipelineDeps): {
   const batcher: GroupBatcher = deps.batcher ?? new GroupBatcher(cfg.groupBatchMs, flushGroup, undefined, log);
 
   async function handleMessage(m: NormalizedMessage): Promise<void> {
-    upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName });
+    upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName, phoneJid: m.chatPhoneJid ?? null });
     if (!upsertMessage(db, m)) return; // duplicate
     const r = route(m);
     await embed(m, m.isHistory ? 'backfill' : 'classify');

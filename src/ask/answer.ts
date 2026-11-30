@@ -3,7 +3,7 @@ import type { Db } from '../db/schema.js';
 import type { ItemKind, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
+import { chatPhoneJid, getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
 import { searchMessages } from '../search/search.js';
 import { NOT_FOUND_ANSWER, buildAnswerPrompt, buildAskIntentPrompt, type AskSource } from '../llm/prompts.js';
 
@@ -27,14 +27,18 @@ export function formatWhen(ts: number, timezone: string): string {
   return `${g('day')} ${g('month')}, ${g('hour')}:${g('minute')}`;
 }
 
-/** `<chat name> · <d MMM, HH:mm>` plus a wa.me link for individual chats only. */
-export function chatPointer(chat: { id: string; type: 'individual' | 'group'; name: string | null }, ts: number, timezone: string): string {
+export interface PointerChat { id: string; type: 'individual' | 'group'; name: string | null; phoneJid?: string | null }
+
+/** `<chat name> · <d MMM, HH:mm>` plus a wa.me link for individual chats with a known phone number. */
+export function chatPointer(chat: PointerChat, ts: number, timezone: string): string {
   const p = pointerParts(chat, ts, timezone);
   return [p.name, p.when, p.link].filter(Boolean).join(' · ');
 }
 
-export function pointerParts(chat: { id: string; type: 'individual' | 'group'; name: string | null }, ts: number, timezone: string) {
-  const d = jidDigits(chat.id);
+export function pointerParts(chat: PointerChat, ts: number, timezone: string) {
+  // A LID is not a phone number: never build a wa.me link (or a "number" name) from it.
+  const phone = chat.phoneJid ?? (chat.id.endsWith('@lid') ? null : chat.id);
+  const d = phone ? jidDigits(phone) : '';
   return {
     name: chat.name ?? (d || chat.id),
     when: formatWhen(ts, timezone),
@@ -59,8 +63,12 @@ interface Entity { name: string; ids: Set<string> }
 function personIds(db: Db, phone: string): string[] {
   const d = digitsOf(phone);
   if (!d) return [];
-  if (d.length === 10) return listChats(db).filter((c) => c.type === 'individual' && jidDigits(c.id).endsWith(d)).map((c) => c.id);
-  return [`${d}@s.whatsapp.net`];
+  // Chats keyed by LID match through their stored phone JID.
+  const matches = (pd: string): boolean => (d.length === 10 ? pd.endsWith(d) : pd === d);
+  const chats = listChats(db).filter((c) => c.type === 'individual')
+    .filter((c) => matches(jidDigits(chatPhoneJid(c, c.id) ?? '')))
+    .map((c) => c.id);
+  return d.length === 10 ? chats : [...new Set([`${d}@s.whatsapp.net`, ...chats])];
 }
 
 export type ClientResolution = { ids: string[] } | { ambiguous: string[]; ids: string[] };
@@ -99,7 +107,8 @@ export function chatIdsForClient(db: Db, profile: Profile, clientName: string): 
 }
 
 function senderOf(m: NormalizedMessage, profile: Profile): string {
-  return labelFor(profile, m.senderJid)?.name ?? m.senderName ?? (m.fromMe ? 'You' : jidDigits(m.senderJid) || m.senderJid);
+  return labelFor(profile, m.senderJid)?.name ?? m.senderName
+    ?? (m.fromMe ? 'You' : m.senderJid.endsWith('@lid') ? 'unknown' : jidDigits(m.senderJid) || m.senderJid);
 }
 
 export async function answerQuestion(
@@ -158,7 +167,8 @@ export async function answerQuestion(
   if (picked.length === 0) return NOT_FOUND_ANSWER;
 
   const lines = picked.map(({ m }, i) => {
-    const chat = { id: m.chatId, type: m.chatType, name: m.chatName ?? getChat(db, m.chatId)?.name ?? null };
+    const c = getChat(db, m.chatId);
+    const chat = { id: m.chatId, type: m.chatType, name: m.chatName ?? c?.name ?? null, phoneJid: m.chatPhoneJid ?? c?.phone_jid ?? null };
     const { name, when, link } = pointerParts(chat, m.ts, profile.timezone);
     const media = m.mediaType && !m.text && !m.mediaCaption ? ` · sent a ${m.mediaType} — open chat` : '';
     return { n: i + 1, name, when, link, sender: senderOf(m, profile), media, body: m.text ?? m.mediaCaption ?? '' };

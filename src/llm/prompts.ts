@@ -15,7 +15,7 @@ export function chatDescriptor(m: NormalizedMessage, profile: Profile, chat: Cha
   if (chat?.tracked && chat.client) {
     return `Client ${chat.client} · ${chat.purpose ?? 'tracked'} group (${m.chatName ?? chat.name ?? 'unnamed'})`;
   }
-  const l = labelFor(profile, m.chatId);
+  const l = labelFor(profile, chat?.phone_jid ?? m.chatPhoneJid ?? m.chatId);
   const name = l?.name ?? m.chatName ?? chat?.name ?? 'unknown';
   return l ? `${name} (${l.label})` : name;
 }

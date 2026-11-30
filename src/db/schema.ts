@@ -84,6 +84,9 @@ const MIGRATIONS: string[] = [
   `
   CREATE TABLE handled_self_messages (message_id TEXT PRIMARY KEY);
   `,
+  `
+  ALTER TABLE chats ADD COLUMN phone_jid TEXT;
+  `,
 ];
 
 export function openDb(path: string): Db {

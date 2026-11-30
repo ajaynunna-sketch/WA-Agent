@@ -160,4 +160,30 @@ describe('splitForWhatsApp', () => {
     expect(llm.calls[0]!.system).toContain('anyone asking for a quote');
     expect(llm.calls[0]!.system).toContain('Sharma SEO');
   });
+
+  it('@lid chats are labelled, prioritised and linked through their phone JID; no phone JID means no link', async () => {
+    const { db, llm, profile } = setup();
+    const LID = '77777@lid';
+    const NOPN = '88888@lid';
+    const r = msg(db, { chatId: LID, senderJid: '919812345678@s.whatsapp.net', chatPhoneJid: '919812345678@s.whatsapp.net', text: 'send invoice', ts: NOW - 5 * H });
+    insertItem(db, { chatId: LID, sourceMessageId: r.id, kind: 'request', summary: 'wants invoice', openedAt: r.ts });
+    msg(db, { chatId: LID, senderJid: '919812345678@s.whatsapp.net', chatPhoneJid: '919812345678@s.whatsapp.net', text: null, mediaType: 'document', ts: NOW - 2 * H });
+    upsertChat(db, { id: NOPN, type: 'individual', name: 'Zed' });
+    upsertMessage(db, makeMsg({ chatId: NOPN, senderJid: NOPN, senderName: 'Zed', text: 'hello there', ts: NOW - H }));
+    llm.queueText('• Zed said hello');
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
+    expect(out).toContain('*Waiting on you*\n• Mr Sharma: wants invoice');
+    expect(out).toMatch(/Mr Sharma sent a document at .* open chat https:\/\/wa\.me\/919812345678/);
+    expect(out).not.toMatch(/wa\.me\/(77777|88888)/);
+  });
+
+  it('muting a phone number leaves its @lid chat out of the digest', async () => {
+    const { db, llm, profile } = setup({ muted: ['919000000009@s.whatsapp.net'] });
+    msg(db, { chatId: '99999@lid', senderJid: '919000000009@s.whatsapp.net', chatPhoneJid: '919000000009@s.whatsapp.net', text: 'buy now cheap', ts: NOW - H });
+    msg(db, { chatId: OTHER, senderJid: OTHER, text: 'real message', ts: NOW - H });
+    llm.queueText('• ok');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.user).not.toContain('buy now cheap');
+    expect(llm.calls[0]!.user).toContain('real message');
+  });
 });

@@ -124,6 +124,7 @@ export function labelFor(p: Profile, jidOrPhone: string): { name: string; label:
     const g = p.trackedGroups.find((x) => x.jid === jidOrPhone);
     return g ? { name: g.name, label: 'client' } : null;
   }
+  if (jidOrPhone.endsWith('@lid')) return null; // a LID is not a phone number
   const d = digits(jidOrPhone.split('@')[0]!.replace(/:\d+$/, ''));
   if (!d) return null;
   // Owners often save numbers without the country code: accept a suffix match for >=10 digits.
