@@ -75,7 +75,9 @@ export function resolveClient(db: Db, profile: Profile, clientName: string): Cli
       c.ids.forEach((i) => e.ids.add(i));
       by.set(c.name.trim().toLowerCase(), e);
     }
-    return [...by.values()];
+    // An entity with no chat ids (e.g. a person saved without a phone) can never be searched:
+    // drop it before deciding "ambiguous" or "nothing found".
+    return [...by.values()].filter((e) => e.ids.size > 0);
   };
   const pick = (all: Entity[]): Entity[] => {
     const ex = all.filter((e) => m.exact(e.name));

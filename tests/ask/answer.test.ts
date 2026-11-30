@@ -4,7 +4,7 @@ import { ProfileSchema } from '../../src/profile/profile.js';
 import { upsertMessage, insertEmbedding, insertItem } from '../../src/db/repo.js';
 import { searchMessages } from '../../src/search/search.js';
 import { answerQuestion, chatPointer } from '../../src/ask/answer.js';
-import { chatIdsForClient } from '../../src/ask/answer.js';
+import { chatIdsForClient, resolveClient } from '../../src/ask/answer.js';
 import { FakeLlm, makeMsg, fakeEmbedding } from '../fakes.js';
 import type { NormalizedMessage } from '../../src/types.js';
 
@@ -172,5 +172,19 @@ describe('helpers', () => {
     const out = await answerQuestion({ db, llm, profile }, 'mehta?');
     expect(out).toBe('I couldn\'t find any chats for "Mehta". Check the name, or tag them with: tag <number> as client Mehta');
     expect(llm.calls.some((c) => c.kind === 'text')).toBe(false);
+  });
+  it('entities without chat ids (no phone) never cause ambiguity or "not found"; falls back to chat names', async () => {
+    const { db, llm } = setup();
+    const profile = ProfileSchema.parse({
+      people: [{ name: 'Sharma', phone: '', label: 'client' }, { name: 'Ramesh', phone: '', label: 'client' }],
+      trackedGroups: [{ jid: G1, name: 'Sharma Ops', client: 'Sharma Traders', purpose: 'ops' }],
+    });
+    expect(resolveClient(db, profile, 'Sharma')).toEqual({ ids: [G1] });
+    upsertMessage(db, makeMsg({ chatId: '9188@s.whatsapp.net', chatName: 'Ramesh', text: 'hi' }));
+    expect(resolveClient(db, profile, 'Ramesh')).toEqual({ ids: ['9188@s.whatsapp.net'] });
+    llm.queueJson({ intent: 'search', client: 'Sharma', sinceDays: null, kinds: [] });
+    llm.queueText('answer');
+    const out = await answerQuestion({ db, llm, profile }, 'sharma?');
+    expect(out).not.toMatch(/more than one match|couldn't find any chats/);
   });
 });
