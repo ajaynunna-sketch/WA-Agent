@@ -66,6 +66,13 @@ describe('matchShortcut', () => {
     expect(matchShortcut('digest since this morning', ctx)).toEqual({ t: 'digest', sinceHours: 16 });
     expect(matchShortcut('digest since sunny', ctx)).toBeNull();
   });
+  it('only acknowledging emoji are acks; a no-emoji cancels a pending question', () => {
+    for (const t of ['👍', '🙏', '👌', '✅', '❤️', '😊', '🙂', '👍🏽', '👍 !']) expect(matchShortcut(t, ctx), t).toEqual({ t: 'ack' });
+    for (const t of ['❌', '👎', '🤔', '?', '??', '😡']) expect(matchShortcut(t, ctx), t).toBeNull();
+    expect(matchShortcut('❌', { ...ctx, confirmPending: true })).toEqual({ t: 'cancel' });
+    expect(matchShortcut('👎', pend)).toEqual({ t: 'cancel' });
+    expect(matchShortcut('🤔', { ...ctx, confirmPending: true })).toBeNull();
+  });
   it('acknowledgements', () => {
     for (const t of ['thanks', 'Thank you!', 'thx', 'great', 'cool', 'nice', 'noted', 'got it', 'ok thanks', 'great, thanks', '👍', '🙏', 'ok', 'okay']) {
       expect(matchShortcut(t, ctx), t).toEqual({ t: 'ack' });
@@ -97,8 +104,19 @@ describe('matchShortcut', () => {
   it('"here\'s more about me" is a persona message', () => {
     expect(matchShortcut("Here's more about me: I run a bakery", ctx)).toEqual({ t: 'persona', text: "Here's more about me: I run a bakery" });
     expect(matchShortcut('about me: I run a bakery', ctx)).toEqual({ t: 'persona', text: 'about me: I run a bakery' });
-    expect(matchShortcut('more about me - weekends off', ctx)).toEqual({ t: 'persona', text: 'more about me - weekends off' });
-    expect(matchShortcut("here's more about me", ctx)).toEqual({ t: 'persona', text: '' });
+    expect(matchShortcut('more about me: weekends are family time', ctx)).toEqual({ t: 'persona', text: 'more about me: weekends are family time' });
+    expect(matchShortcut('heres more about me — I also teach on weekends', ctx)).toEqual({ t: 'persona', text: 'heres more about me — I also teach on weekends' });
+    expect(matchShortcut('here is more about me I do logo design too', ctx)).toEqual({ t: 'persona', text: 'here is more about me I do logo design too' });
+  });
+  it('ordinary sentences that mention "about me" are not persona messages', () => {
+    for (const t of [
+      "About me and Priya's meeting, did she confirm?",
+      'about me being late — did Kumar complain?',
+      'more about me later',
+      "here's more about me",
+      'about me: just this', // fewer than 3 words after the colon
+      "here's more about me: am I a lead for Kumar?",
+    ]) expect(matchShortcut(t, ctx)?.t, t).not.toBe('persona');
     expect(matchShortcut('what do you know about me?', ctx)).toBeNull();
   });
 });

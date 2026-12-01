@@ -238,7 +238,9 @@ function descriptiveText(text: string, label: string | undefined): string {
 /** The item numbers a message names itself: digits ("2", "#2", "2nd") and ordinal words ("the second one"). */
 function namedNumbers(text: string): Set<number> {
   const t = text.toLowerCase();
-  const out = new Set((t.match(/\d+/g) ?? []).map(Number));
+  // Standalone numbers only ("2", "#2", "2nd"), not amounts of time or percentages ("2 days ago", "5pm", "10%").
+  const ITEM_NUMBER = /(?<![\p{L}\p{N}.:])#?(\d{1,3})(?:st|nd|rd|th)?(?![\p{L}\p{N}%]|[.:]\d|\s*(?:days?|hours?|hrs?|weeks?|mins?|minutes?|am|pm|%)(?![\p{L}]))/gu;
+  const out = new Set([...t.matchAll(ITEM_NUMBER)].map((m) => Number(m[1])));
   for (const w of t.match(/\p{L}+/gu) ?? []) if (ORDINAL_WORDS[w]) out.add(ORDINAL_WORDS[w]!);
   return out;
 }

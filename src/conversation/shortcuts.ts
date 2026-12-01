@@ -41,7 +41,7 @@ function normalise(text: string): string {
   let t = text
     .toLowerCase()
     .replace(/[‘’]/g, "'")
-    .replace(/[\p{Extended_Pictographic}️‍]/gu, '')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}️‍]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
   t = t.replace(/[\s.!?,;:]+$/, '');
@@ -107,13 +107,26 @@ const ORDINALS: Record<string, number> = { first: 1, second: 2, third: 3 };
 
 const ACK = String.raw`(?:thanks|thank you|thank u|thanks a lot|thank you so much|thanks so much|many thanks|thx|ty|great|cool|nice|noted|got it|ok|okay|perfect|alright|all right)`;
 
-/** "here's more about me: …", "about me: …", "more about me …" → the rest is a self-description. */
+/**
+ * "here's more about me: …" (or "here is more about me …"), or "about me: …" / "more about me: …" with a
+ * colon, followed by at least 3 words — a self-description to merge. Never a question ("about me being
+ * late — did Kumar complain?") or a passing phrase ("more about me later"). The whole message is kept
+ * (it is stored verbatim with the persona).
+ */
 function personaShortcut(text: string): Shortcut | null {
-  const m = /^\s*(?:here(?:'s| is)\s+(?:some\s+)?more\s+about\s+me|more\s+about\s+me|about\s+me)\b\s*[:\-–—,.]?\s*([\s\S]*)$/i
-    .exec(text.replace(/[‘’]/g, "'"));
-  // The whole message is kept (it is stored verbatim with the persona); nothing after the opener → ''.
-  return m ? { t: 'persona', text: m[1]!.trim() ? text.trim() : '' } : null;
+  if (text.includes('?')) return null;
+  const t = text.replace(/[‘’]/g, "'");
+  const m = /^\s*(?:here'?s|here\s+is)\s+(?:some\s+)?more\s+about\s+me(?:\s*[:\-–—]\s*|\s+)([\s\S]+)$/i.exec(t)
+    ?? /^\s*(?:more\s+)?about\s+me\s*:\s*([\s\S]+)$/i.exec(t);
+  if (!m) return null;
+  const words = m[1]!.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.length >= 3 ? { t: 'persona', text: text.trim() } : null;
 }
+
+/** Emoji that acknowledge ("👍", "🙏"); any other emoji-only message is not an acknowledgement. */
+const ACK_EMOJI = /^[\s.!,👍🙏👌✅❤😊🙂\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}]+$/u;
+/** Emoji that say no ("❌", "👎"): a cancel when something is waiting for an answer. */
+const NO_EMOJI = /^[\s.!,❌👎✖🚫\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}]+$/u;
 
 /**
  * Commands that carry a number of their own (a rule, an example, a group from "list my groups"), which
@@ -142,8 +155,15 @@ function commandShortcut(t: string, raw: string): Shortcut | null {
 
 export function matchShortcut(text: string, ctx: ShortcutCtx): Shortcut | null {
   const t = normalise(text);
-  // Nothing left once emoji, punctuation and filler are gone ("👍", "🙏", "!!"): an acknowledgement.
-  if (!t) return text.trim() ? { t: 'ack' } : null;
+  // Nothing left once emoji, punctuation and filler are gone: only acknowledging emoji ("👍", "🙏") are an
+  // acknowledgement; "❌"/"👎" answer a pending question with no; anything else ("?", "🤔") goes to understand.
+  if (!t) {
+    const raw = text.trim();
+    if (!raw) return null;
+    if (/[👍🙏👌✅❤😊🙂]/u.test(raw) && ACK_EMOJI.test(raw)) return { t: 'ack' };
+    if (/[❌👎✖🚫]/u.test(raw) && NO_EMOJI.test(raw) && (ctx.clarificationPending || ctx.confirmPending)) return { t: 'cancel' };
+    return null;
+  }
   let m: RegExpExecArray | null;
 
   // A bare "ok" says yes only when something is waiting for a yes; otherwise it's just an acknowledgement.

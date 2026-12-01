@@ -438,8 +438,49 @@ describe('final review fixes', () => {
     const say = (text: string) => handleOwnerMessage(deps, makeMsg({ chatId: SELF, senderJid: SELF, fromMe: true, text }));
     expect(await say("Here’s more about me: I also do logo design")).toBe('merged');
     expect(mergePersona).toHaveBeenCalledWith("Here’s more about me: I also do logo design");
-    expect(await say('about me')).toContain('send it in one message');
     expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('a question that mentions "about me" is not merged into the persona', async () => {
+    const s = setup();
+    const mergePersona = vi.fn(async () => 'merged');
+    const deps = { ...s.deps, mergePersona };
+    s.llm.queueJson({ kind: 'question' });
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    const r = await handleOwnerMessage(deps, makeMsg({ chatId: SELF, senderJid: SELF, fromMe: true, text: 'about me being late — did Kumar complain?' }));
+    expect(r).not.toBe('merged');
+    expect(s.llm.calls[0]!.system).toContain('You work out what a business owner means'); // went to understand
+    expect(mergePersona).not.toHaveBeenCalled();
+  });
+
+  it('a number that is an amount of time is not taken as an item number', async () => {
+    const s = setup();
+    setItemKind(s.db, s.a.id, 'lead');
+    setItemKind(s.db, s.b.id, 'lead');
+    s.llm.queueJson({ kind: 'items', items: [2], verb: 'label', label: 'not a lead' });
+    await s.say("the Priya one from 2 days ago isn't a lead");
+    expect(s.item(s.b.id).status).toBe('open'); // item 2 (Sharma) is not touched
+    expect(s.item(s.a.id).status).toBe('closed'); // matched by description: item 1, Priya
+  });
+
+  it('"1,3"-style lists, "#2" and "2nd" still count as item numbers the message names', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'items', items: [1, 2], verb: 'done' });
+    await s.say('1,2 can both go, sorted them out');
+    expect(s.item(s.a.id).status).toBe('closed');
+    expect(s.item(s.b.id).status).toBe('closed');
+  });
+
+  it('"❌" while a confirmation is waiting cancels it; otherwise it goes to understand', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, trial: true });
+    expect(await s.say('end trial')).toMatch(/Reply "yes"/);
+    expect(await s.say('❌')).toBe('Okay, cancelled.');
+    expect(s.profile.trial).toBe(true);
+    expect(s.llm.calls).toHaveLength(0);
+    s.llm.queueJson({ kind: 'unclear', alternatives: [] });
+    expect(await s.say('👎')).toContain('Reply with the number.');
+    expect(s.llm.calls).toHaveLength(1);
   });
 
   it('a digest or item shortcut while a clarification is pending runs and clears it', async () => {
