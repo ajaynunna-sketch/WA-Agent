@@ -50,9 +50,9 @@ describe('learnFeedback', () => {
 
   it('mutes resolve, unresolved are mentioned, bad times dropped; one undo entry for all', async () => {
     const s = setup();
-    s.llm.queueJson({ rules: [], mute: ['Cricket group', 'Nobody'], digest: { times: ['9am', '18:00'] }, examples: [{ excerpt: 'hi there', label: 'spam' }] });
+    s.llm.queueJson({ rules: [], mute: ['+91 98765 43210', 'Nobody'], digest: { times: ['9am', '18:00'] }, examples: [{ excerpt: 'hi there', label: 'spam' }] });
     const r = (await learnFeedback(s.deps, 'x'))!;
-    expect(s.profile.muted).toEqual(['1203@g.us']);
+    expect(s.profile.muted).toEqual(['919876543210@s.whatsapp.net']);
     expect(r).toContain("I couldn't find a chat called Nobody");
     expect(r).toContain('9am');
     expect(s.profile.digest.times).toEqual(['18:00']);
@@ -61,6 +61,29 @@ describe('learnFeedback', () => {
     expect(s.profile.muted).toEqual([]);
     expect(s.profile.examples).toHaveLength(0);
     expect(await executeCommand(s.deps, { type: 'undo' }, NOW)).toBe('Nothing to undo.');
+  });
+
+  it('a tracked client group is not muted without a yes', async () => {
+    const s = setup();
+    s.llm.queueJson({ rules: [], mute: ['Cricket group'], digest: {}, examples: [] });
+    const r = (await learnFeedback(s.deps, "I don't care about the Cricket group"))!;
+    expect(r).toBe("Mute Cricket group? It's one of your client chats. Reply yes to confirm.");
+    expect(s.profile.muted).toEqual([]);
+    expect(await executeCommand(s.deps, { type: 'confirm' }, NOW + 1)).toMatch(/^Done: mute Cricket group/);
+    expect(s.profile.muted).toEqual(['1203@g.us']);
+  });
+
+  it('a chat labelled client or vip is not muted without a yes; other changes still apply', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, people: [{ name: 'Gupta', phone: '+91 98111 22233', label: 'vip' }] });
+    s.llm.queueJson({ rules: ['Promotions are never urgent'], mute: ['+91 98111 22233'], digest: {}, examples: [] });
+    const r = (await learnFeedback(s.deps, 'stop showing me Gupta, promotions are never urgent'))!;
+    expect(r).toContain('noted the rule "Promotions are never urgent"');
+    expect(r).toContain("Mute Gupta? It's one of your client chats. Reply yes to confirm.");
+    expect(s.profile.muted).toEqual([]);
+    expect(s.profile.rules).toHaveLength(1);
+    await executeCommand(s.deps, { type: 'confirm' }, NOW + 1);
+    expect(s.profile.muted).toEqual(['919811122233@s.whatsapp.net']);
   });
 
   it('nothing usable returns null', async () => {

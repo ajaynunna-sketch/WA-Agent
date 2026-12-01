@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { LlmFormatError } from '../llm/client.js';
-import { addExample, addRule, type Profile } from '../profile/profile.js';
+import { addExample, addRule, labelFor, type Profile } from '../profile/profile.js';
 import { buildFeedbackPrompt } from '../llm/prompts.js';
-import { clean, commit, isDigestTime, jidName, logUndoEntry, resolveTarget, type CommandDeps, type UndoPayload } from '../commands/commands.js';
+import { chatPhoneJid, getChat } from '../db/repo.js';
+import {
+  chatName, clean, commit, isDigestTime, logUndoEntry, resolveTarget, stash, type CommandDeps, type UndoPayload,
+} from '../commands/commands.js';
 
 const strings = (max: number) => z.preprocess((v) => (Array.isArray(v) ? v : []), z.array(z.unknown()))
   .transform((a) => a.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim()).slice(0, max)).catch([]);
@@ -21,6 +24,14 @@ const Feedback = z.object({
         ? [{ excerpt: o.excerpt.trim(), label: o.label.trim() }] : [];
     }).slice(0, 3)).catch([]),
 });
+
+/** A tracked group, or a chat whose person is labelled client or VIP: muting it needs a yes. */
+function isClientChat(deps: CommandDeps, p: Profile, jid: string): boolean {
+  const chat = getChat(deps.db, jid);
+  if (p.trackedGroups.some((g) => g.jid === jid) || chat?.tracked) return true;
+  const label = labelFor(p, chatPhoneJid(chat, jid) ?? jid)?.label;
+  return label === 'client' || label === 'vip';
+}
 
 /** Learns from a plain-English preference. Returns the reply, or null when nothing usable was found. */
 export async function learnFeedback(deps: CommandDeps & { now: number }, text: string): Promise<string | null> {
@@ -46,12 +57,20 @@ export async function learnFeedback(deps: CommandDeps & { now: number }, text: s
     did.push(`noted the rule "${r}"`);
   }
 
+  // A client chat is never muted from a general remark: the first one is asked about (one pending question).
+  let confirmMute: { jid: string; name: string } | null = null;
   for (const name of fb.mute) {
     const r = resolveTarget({ ...deps, getProfile: () => p }, name);
     if ('error' in r) { notes.push(`I couldn't find a chat called ${clean(name, 40)}.`); continue; }
     if (p.muted.includes(r.jid)) continue;
+    const shown = labelFor(p, r.jid)?.name ?? chatName(deps, p, r.jid);
+    if (isClientChat(deps, p, r.jid)) {
+      if (!confirmMute) confirmMute = { jid: r.jid, name: shown };
+      else notes.push(`I didn't mute ${shown} either — it's a client chat. Say "mute ${shown}" if you're sure.`);
+      continue;
+    }
     ops.push({ k: 'muted', jid: r.jid, was: false });
-    did.push(`muted ${jidName(p, r.jid)}`);
+    did.push(`muted ${shown}`);
     p = { ...p, muted: [...p.muted, r.jid] };
   }
 
@@ -73,10 +92,21 @@ export async function learnFeedback(deps: CommandDeps & { now: number }, text: s
     did.push(`learned that "${clean(ex.excerpt, 80)}" is ${clean(ex.label)}`);
   }
 
-  if (did.length === 0) return notes.length ? `I didn't change anything. ${notes.join(' ')}` : null;
+  const ask = confirmMute ? askToMute(deps, confirmMute) : '';
+  if (did.length === 0) {
+    if (ask) return notes.length ? `${notes.join(' ')}\n${ask}` : ask;
+    return notes.length ? `I didn't change anything. ${notes.join(' ')}` : null;
+  }
 
   logUndoEntry(deps, deps.now, { ops, ...(times || maxLength ? { digest: true } : {}) });
   commit(deps, p);
   if (times || maxLength) deps.onDigestSettingsChanged();
-  return `Got it — ${did.join(', ')}. ${notes.length ? `${notes.join(' ')} ` : ''}Say "undo" to take it back.`;
+  const reply = `Got it — ${did.join(', ')}. ${notes.length ? `${notes.join(' ')} ` : ''}Say "undo" to take it back.`;
+  return ask ? `${reply}\n${ask}` : reply;
+}
+
+/** Stashes the mute as a pending confirmation (the usual "yes" flow) and returns the question. */
+function askToMute(deps: CommandDeps & { now: number }, t: { jid: string; name: string }): string {
+  stash(deps, deps.now, `mute ${t.name}`, { t: 'mute', jid: t.jid });
+  return `Mute ${t.name}? It's one of your client chats. Reply yes to confirm.`;
 }
