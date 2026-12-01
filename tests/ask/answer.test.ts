@@ -205,3 +205,24 @@ describe('helpers', () => {
     expect(out).not.toContain('wa.me/77777');
   });
 });
+
+describe('answerQuestion is forgiving about the intent step', () => {
+  it('accepts sloppy intent JSON from a small model (missing fields, strings, unknown kinds)', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'proposal looks good', ts: TS }));
+    llm.queueJson({ intent: 'search', client: 'Sharma Traders', sinceDays: '7', kinds: ['requests', 'lead'] });
+    llm.queueText('Yes [1].');
+    const out = await answerQuestion({ db, llm, profile, now: () => TS + 1000 }, 'has sharma traders replied?');
+    expect(out).toContain('Sources:');
+  });
+
+  it('falls back to a plain search when the intent step returns unusable output', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'proposal looks good', ts: TS }));
+    const { LlmFormatError } = await import('../../src/llm/client.js');
+    llm.failNext(new LlmFormatError('LLM returned unusable output twice (invalid JSON)'));
+    llm.queueText('Yes [1].');
+    const out = await answerQuestion({ db, llm, profile, now: () => TS + 1000 }, 'proposal looks good?');
+    expect(out).toContain('Sources:');
+  });
+});

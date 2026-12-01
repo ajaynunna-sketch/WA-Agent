@@ -5,6 +5,17 @@ import type { Command } from '../commands/commands.js';
 import { claimSelfChatMessage, isSentByAgent, recordSentByAgent } from '../db/repo.js';
 
 export const SORRY_REPLY = 'Sorry, something went wrong handling that. Please try again.';
+export const MODEL_DOWN_REPLY = "My AI model isn't reachable right now. Check that Ollama is running on the Mac, then try again in a minute.";
+
+/** Picks the reply for a failed message: a clear one when the local AI model can't be reached. */
+export function describeFailure(err: unknown): string {
+  const e = err as { name?: string; message?: string; cause?: { code?: string } } | undefined;
+  const msg = e?.message ?? '';
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return MODEL_DOWN_REPLY;
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|failed: HTTP 5\d\d/i.test(msg)) return MODEL_DOWN_REPLY;
+  if (e?.cause?.code && /ECONN|ENOTFOUND|EAI_AGAIN/.test(e.cause.code)) return MODEL_DOWN_REPLY;
+  return SORRY_REPLY;
+}
 
 export interface RouterLog {
   info(obj: object, msg?: string): void;
@@ -95,7 +106,7 @@ export function createRouter(deps: RouterDeps): Router {
       await send(await deps.answerQuestion(text));
     } catch (err) {
       log.error({ id: m.id, err }, 'self-chat handling failed');
-      try { await send(SORRY_REPLY); } catch (e) { log.error({ err: e }, 'could not send apology'); }
+      try { await send(describeFailure(err)); } catch (e) { log.error({ err: e }, 'could not send apology'); }
     }
   }
 

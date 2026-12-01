@@ -184,3 +184,16 @@ describe('router', () => {
     expect(infoArgs).not.toContain('secret client details');
   });
 });
+
+describe('router error replies', () => {
+  it('says the AI model is unreachable for connection errors, generic sorry otherwise', async () => {
+    const { describeFailure, SORRY_REPLY, MODEL_DOWN_REPLY } = await import('../../src/wa/router.js');
+    expect(describeFailure(Object.assign(new TypeError('fetch failed'), {}))).toBe(MODEL_DOWN_REPLY);
+    expect(describeFailure(new Error('LLM request to /api/chat failed: HTTP 502 {"error":"ollama unreachable"}'))).toBe(MODEL_DOWN_REPLY);
+    expect(describeFailure(new Error('LLM request to /api/chat failed: HTTP 504 {"error":"upstream timeout"}'))).toBe(MODEL_DOWN_REPLY);
+    expect(describeFailure(new Error('LLM request to /api/chat failed: HTTP 400 bad'))).toBe(SORRY_REPLY);
+    const abort = new Error('The operation was aborted due to timeout'); abort.name = 'TimeoutError';
+    expect(describeFailure(abort)).toBe(MODEL_DOWN_REPLY);
+    expect(describeFailure(new Error('something else'))).toBe(SORRY_REPLY);
+  });
+});

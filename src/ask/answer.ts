@@ -1,3 +1,4 @@
+import { LlmFormatError } from '../llm/client.js';
 import { z } from 'zod';
 import type { Db } from '../db/schema.js';
 import type { ItemKind, LlmClient, NormalizedMessage } from '../types.js';
@@ -12,12 +13,24 @@ const DAY_MS = 86_400_000;
 const digitsOf = (s: string): string => s.replace(/\D/g, '');
 const jidDigits = (jid: string): string => digitsOf(jid.split('@')[0]!.split(':')[0]!);
 
+// Small local models often return slightly-off JSON here (a missing field, "7" instead of 7,
+// "requests" instead of "request"). Accept what is usable and default the rest.
+const KIND_ALIASES: Record<string, ItemKind> = {
+  request: 'request', requests: 'request', lead: 'lead', leads: 'lead',
+  expected_reply: 'expected_reply', expected_replies: 'expected_reply', reply: 'expected_reply', replies: 'expected_reply',
+};
 const Intent = z.object({
-  intent: z.enum(['open_items', 'search']),
-  client: z.string().nullable(),
-  sinceDays: z.number().nullable(),
-  kinds: z.array(z.enum(['request', 'lead', 'expected_reply'])),
+  intent: z.enum(['open_items', 'search']).catch('search'),
+  client: z.preprocess((v) => (typeof v === 'string' && v.trim() ? v : null), z.string().nullable()).catch(null),
+  sinceDays: z.preprocess((v) => {
+    const n = typeof v === 'string' ? Number(v) : v;
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null;
+  }, z.number().nullable()).catch(null),
+  kinds: z.preprocess((v) => (Array.isArray(v) ? v : []), z.array(z.unknown()))
+    .transform((ks) => [...new Set(ks.map((k) => KIND_ALIASES[String(k).toLowerCase()]).filter((k): k is ItemKind => !!k))])
+    .catch([]),
 });
+const PLAIN_SEARCH = { intent: 'search' as const, client: null, sinceDays: null, kinds: [] as ItemKind[] };
 
 export function formatWhen(ts: number, timezone: string): string {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -118,7 +131,13 @@ export async function answerQuestion(
   const { db, llm, profile } = deps;
   const now = (deps.now ?? Date.now)();
   const ip = buildAskIntentPrompt(profile, question);
-  const intent = await llm.json({ ...ip, schema: Intent, priority: 'ask', size: 'small' });
+  let intent: z.infer<typeof Intent>;
+  try {
+    intent = await llm.json({ ...ip, schema: Intent, priority: 'ask', size: 'small' });
+  } catch (err) {
+    if (!(err instanceof LlmFormatError)) throw err; // model unreachable: let the caller say so
+    intent = PLAIN_SEARCH; // unusable output: just search the question as asked
+  }
 
   const client = intent.client?.trim() || null;
   let scope: string[] | undefined;
