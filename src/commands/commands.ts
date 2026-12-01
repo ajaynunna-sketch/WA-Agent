@@ -59,7 +59,7 @@ const CommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('track_group'), index: z.number().int(), client: z.string(), purpose: z.string() }),
   z.object({ type: z.literal('untrack_group'), index: z.number().int() }),
   z.object({ type: z.literal('close_item'), who: z.string() }),
-  z.object({ type: z.literal('digest_now') }),
+  z.object({ type: z.literal('digest_now'), sinceDays: z.number().int().min(1).max(30).optional() }),
   z.object({ type: z.literal('end_trial') }),
   z.object({ type: z.literal('pause') }),
   z.object({ type: z.literal('resume') }),
@@ -90,7 +90,7 @@ export interface CommandDeps {
   profilePath: string;
   getProfile: () => Profile;
   setProfile: (p: Profile) => void;
-  runDigestNow: () => Promise<void>;
+  runDigestNow: (w: { sinceDays?: number }) => Promise<void>;
   onDigestSettingsChanged: () => void;
 }
 
@@ -415,7 +415,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     }
 
     case 'digest_now':
-      await deps.runDigestNow();
+      await deps.runDigestNow(cmd.sinceDays ? { sinceDays: cmd.sinceDays } : {});
       return ''; // the digest itself is the reply (and stays the last agent message for corrections)
     case 'pause':
       commit(deps, { ...p, paused: true });

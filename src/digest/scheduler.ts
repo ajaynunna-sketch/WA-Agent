@@ -7,7 +7,14 @@ import { buildDigest } from './build.js';
 
 const DAY_MS = 86_400_000;
 
-export interface DigestScheduler { reschedule(): void; runNow(): Promise<void>; stop(): void }
+function windowText(days: number): string {
+  if (days === 1) return 'the last 24 hours';
+  if (days === 7) return 'the last week';
+  return `the last ${days} days`;
+}
+
+export interface DigestWindow { sinceDays?: number }
+export interface DigestScheduler { reschedule(): void; runNow(w?: DigestWindow): Promise<void>; stop(): void }
 
 export function startDigestScheduler(deps: {
   db: Db; llm: LlmClient; profile: () => Profile; wa: WaPort; isCatchingUp: () => boolean;
@@ -20,18 +27,20 @@ export function startDigestScheduler(deps: {
   let tasks: { stop(): unknown; destroy?(): unknown }[] = [];
   let running: Promise<void> | null = null;
 
-  async function run(): Promise<void> {
+  async function run(w: DigestWindow = {}): Promise<void> {
     const profile = deps.profile();
     const now = Date.now();
-    const start = lastDigest(db)?.sentAt ?? now - DAY_MS;
-    const chunks = await buildDigest({ db, llm, profile, now }, { start, end: now }, { catchingUp: deps.isCatchingUp() });
+    const days = w.sinceDays;
+    const start = days ? now - days * DAY_MS : lastDigest(db)?.sentAt ?? now - DAY_MS;
+    const windowLabel = days ? windowText(days) : undefined;
+    const chunks = await buildDigest({ db, llm, profile, now }, { start, end: now }, { catchingUp: deps.isCatchingUp(), windowLabel });
     for (const c of chunks) recordSentByAgent(db, await wa.sendToSelf(c));
     const content = chunks.join('\n');
     insertDigest(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content });
     deps.onSent?.(content);
   }
-  const serialised = (): Promise<void> => {
-    const p = (running ?? Promise.resolve()).catch(() => undefined).then(run);
+  const serialised = (w?: DigestWindow): Promise<void> => {
+    const p = (running ?? Promise.resolve()).catch(() => undefined).then(() => run(w));
     running = p;
     return p;
   };

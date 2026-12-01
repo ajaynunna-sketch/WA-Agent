@@ -46,7 +46,7 @@ const hhmm = (ts: number, tz: string): string =>
 export async function buildDigest(
   deps: { db: Db; llm: LlmClient; profile: Profile; now?: number | (() => number) },
   period: { start: number; end: number },
-  opts: { catchingUp?: boolean } = {},
+  opts: { catchingUp?: boolean; /** Set for an asked-for window ("last 2 days"): every section is limited to it. */ windowLabel?: string } = {},
 ): Promise<string[]> {
   const { db, llm, profile } = deps;
   const now = typeof deps.now === 'function' ? deps.now() : deps.now ?? Date.now();
@@ -86,11 +86,14 @@ export async function buildDigest(
   const live = (items: Item[]): Item[] => items.filter((i) => !isMuted(i.chatId));
 
   const openRequests = live(listItems(db, { status: 'open', kind: 'request' }));
-  const waiting = openRequests.filter((i) => isPriority(i.chatId));
-  const otherRequests = openRequests.filter((i) => !isPriority(i.chatId));
+  // A scheduled digest lists every open request (they are still open loops); an asked-for window
+  // ("digest for the last 2 days") limits them to requests that arrived in that window.
+  const inWindow = (i: Item): boolean => !opts.windowLabel || (i.openedAt >= period.start && i.openedAt <= period.end);
+  const waiting = openRequests.filter((i) => isPriority(i.chatId) && inWindow(i));
+  const otherRequests = openRequests.filter((i) => !isPriority(i.chatId) && inWindow(i));
   const leads = live(listItems(db, { status: 'open', kind: 'lead', since: period.start })).filter((i) => i.openedAt <= period.end);
   const expected = live(listItems(db, { status: 'open', kind: 'expected_reply', since: period.start })).filter((i) => i.openedAt <= period.end);
-  const stale = live(listItems(db, { status: 'stale' })).filter((i) => i.closedAt !== null && inPeriod(i.closedAt));
+  const stale = live(listItems(db, { status: 'stale' })).filter((i) => i.closedAt !== null && inPeriod(i.closedAt) && inWindow(i));
 
   const listedSources = new Set([...waiting, ...leads, ...expected, ...stale].map((i) => i.sourceMessageId));
 
@@ -147,6 +150,7 @@ export async function buildDigest(
 
   const head: string[] = [];
   if (profile.trial) head.push('🧪 Trial digest — reply with corrections anytime.');
+  if (opts.windowLabel) head.push(`Digest for ${opts.windowLabel}.`);
   if (opts.catchingUp) head.push('⏳ Still catching up on history.');
   const body = sections.length ? sections.join('\n\n') : `Nothing new since ${formatWhen(period.start, profile.timezone)}.`;
   return splitForWhatsApp([...head, ...(head.length ? [''] : []), body].join('\n'));

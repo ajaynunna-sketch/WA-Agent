@@ -187,3 +187,25 @@ describe('splitForWhatsApp', () => {
     expect(llm.calls[0]!.user).toContain('real message');
   });
 });
+
+describe('buildDigest with an explicit window ("digest for last 2 days")', () => {
+  it('limits Waiting on you to items opened in the window and says which window', async () => {
+    const { db, llm, profile } = setup();
+    const old = msg(db, { chatId: G, chatType: 'group', ts: NOW - 10 * DAY });
+    const recent = msg(db, { chatId: DM, ts: NOW - DAY });
+    insertItem(db, { chatId: G, sourceMessageId: old.id, kind: 'request', summary: 'old report request', openedAt: old.ts });
+    insertItem(db, { chatId: DM, sourceMessageId: recent.id, kind: 'request', summary: 'wants invoice', openedAt: recent.ts });
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, { start: NOW - 2 * DAY, end: NOW }, { windowLabel: 'the last 2 days' })).join('\n');
+    expect(out).toContain('Digest for the last 2 days');
+    expect(out).toContain('wants invoice');
+    expect(out).not.toContain('old report request');
+  });
+
+  it('without a window, Waiting on you still lists every open request', async () => {
+    const { db, llm, profile } = setup();
+    const old = msg(db, { chatId: G, chatType: 'group', ts: NOW - 10 * DAY });
+    insertItem(db, { chatId: G, sourceMessageId: old.id, kind: 'request', summary: 'old report request', openedAt: old.ts });
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
+    expect(out).toContain('old report request');
+  });
+});

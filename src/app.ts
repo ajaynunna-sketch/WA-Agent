@@ -114,7 +114,7 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   });
   const cmdDeps: CommandDeps = {
     db, llm, wa: agentWa, profilePath, getProfile, setProfile,
-    runDigestNow: () => scheduler.runNow(),
+    runDigestNow: (w) => scheduler.runNow(w),
     onDigestSettingsChanged: () => scheduler.reschedule(),
   };
   const interview = createInterview({

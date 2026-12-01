@@ -285,6 +285,14 @@ describe('executeCommand', () => {
     expect(llm.calls[0]!.system).toContain('"forget_example"');
   });
 
+  it('digest_now passes an optional window in days (1..30)', async () => {
+    const s = setup();
+    await run(s, { type: 'digest_now', sinceDays: 2 });
+    expect(s.deps.runDigestNow).toHaveBeenLastCalledWith({ sinceDays: 2 });
+    await run(s, { type: 'digest_now' });
+    expect(s.deps.runDigestNow).toHaveBeenLastCalledWith({});
+  });
+
   it('digest_now sends no extra reply (the digest itself is the answer)', async () => {
     const s = setup();
     expect(await run(s, { type: 'digest_now' })).toBe('');

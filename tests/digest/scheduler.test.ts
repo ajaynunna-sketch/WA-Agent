@@ -94,4 +94,17 @@ describe('scheduler', () => {
     await s.runNow();
     expect(lastDigest(db)!.periodStart).toBe(d.sentAt);
   });
+
+  it('runNow with a window covers exactly that window', async () => {
+    const { s, wa, db, llm } = setup({ trial: false });
+    llm.queueText('• x');
+    upsertChat(db, { id: '919000000001@s.whatsapp.net', type: 'individual', name: 'Bob' });
+    upsertMessage(db, makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' }));
+    const before = Date.now();
+    await s.runNow({ sinceDays: 2 });
+    const d = lastDigest(db)!;
+    expect(d.periodEnd - d.periodStart).toBeGreaterThanOrEqual(2 * 24 * 3_600_000 - 5);
+    expect(d.periodStart).toBeLessThanOrEqual(before - 2 * 24 * 3_600_000 + 5);
+    expect(wa.sent.join('\n')).toContain('Digest for the last 2 days');
+  });
 });

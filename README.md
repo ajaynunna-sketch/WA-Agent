@@ -190,7 +190,8 @@ Send these in "Message yourself". You can use your own words. These are examples
 
 | Say | What happens |
 |---|---|
-| `digest now` | Sends a digest right now. |
+| `digest now` | Sends a digest right now, covering everything since the last digest. |
+| `digest for last 2 days` / `digest for today` / `digest for this week` | Sends a digest for just that period (1–30 days). Every section, including *Waiting on you*, only shows things from that period. |
 | `list my groups` | Shows your groups with numbers. |
 | `track 3 as Acme, SEO work` | Starts tracking group 3 for client Acme. |
 | `stop tracking 3` | Stops tracking group 3. |
