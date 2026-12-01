@@ -242,6 +242,7 @@ function resolveTarget(deps: CommandDeps, target: string): { jid: string } | { e
 }
 
 function stash(deps: CommandDeps, now: number, description: string, op: PendingOp): string {
+  clearPendingActions(deps.db); // one pending at a time: this replaces any pending clarification
   insertPendingAction(deps.db, now, { description, op } satisfies PendingPayload);
   return `About to ${description}. Reply "yes" to confirm.`;
 }
@@ -429,8 +430,8 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
 
 function confirm(deps: CommandDeps, now: number): string {
   const { db } = deps;
-  const newest = latestPendingAction<PendingPayload>(db);
-  if (!newest) return 'Nothing to confirm.';
+  const newest = latestPendingAction<PendingPayload & { kind?: string }>(db);
+  if (!newest || newest.payload.kind === 'clarify') return 'Nothing to confirm.';
   clearPendingActions(db);
   if (now - newest.createdAt > PENDING_TTL_MS) return 'That request expired — please ask again.';
   const { op, description } = newest.payload;
