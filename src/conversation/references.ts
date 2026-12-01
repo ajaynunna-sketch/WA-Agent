@@ -21,7 +21,7 @@ export const STOPWORDS = new Set([
 /** Distinct lowercase words of at least 3 letters, minus stopwords. */
 export function contentWords(text: string): Set<string> {
   const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return new Set(words.filter((w) => w.length >= 3 && !STOPWORDS.has(w)));
+  return new Set(words.filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !STOPWORDS.has(w)));
 }
 
 /** Entry line without number, markdown, emoji and the trailing "(age)". */

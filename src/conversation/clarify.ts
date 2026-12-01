@@ -26,17 +26,23 @@ export function pendingClarification(db: Db, now: number): Clarification | null 
 }
 
 const ORDINALS: Record<string, number> = { first: 1, second: 2, third: 3 };
+const QUESTION_START = /^(what|who|when|where|why|how|has|have|did|does|is|are|can|could|should)\b/;
 
+/** Resolves only a bare reference to one option: its number, an ordinal, or (a few of) its words. */
 export function resolveChoice(pending: Clarification, text: string): OwnerAction | null {
   const t = text.trim().toLowerCase();
-  const num = /^#?(\d+)\s*[).]?$/.exec(t);
+  const num = /^(?:option\s+)?#?(\d+)\s*[).]?$/.exec(t);
   if (num) return pending.options[Number(num[1]) - 1]?.action ?? null;
-  const ord = t.match(/[a-z]+/g)?.find((w) => w in ORDINALS);
-  if (ord) return pending.options[ORDINALS[ord]! - 1]?.action ?? null;
+  const ord = /^(?:(?:the|option)\s+)?(first|second|third)(?:\s+(?:one|option))?[.!]?$/.exec(t);
+  if (ord) return pending.options[ORDINALS[ord[1]!]! - 1]?.action ?? null;
+  if (t.includes('?') || QUESTION_START.test(t)) return null;
+  const tokens = t.match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (tokens.length > 5) return null;
   const want = contentWords(t);
+  if (want.size === 0) return null;
   const hits = pending.options.filter((o) => {
-    for (const w of contentWords(o.label)) if (want.has(w)) return true;
-    return false;
+    const have = contentWords(o.label);
+    return [...want].every((w) => have.has(w));
   });
   return hits.length === 1 ? hits[0]!.action : null;
 }

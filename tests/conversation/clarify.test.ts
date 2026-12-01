@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, saveProfile, type Profile } from '../../src/profile/profile.js';
 import { latestPendingAction } from '../../src/db/repo.js';
-import { askClarification, type ClarifyOption, pendingClarification, resolveChoice } from '../../src/conversation/clarify.js';
+import { askClarification, type ClarifyOption, type Clarification, pendingClarification, resolveChoice } from '../../src/conversation/clarify.js';
 import { executeCommand } from '../../src/commands/commands.js';
 import { FakeLlm, FakeWa } from '../fakes.js';
 
@@ -57,6 +57,19 @@ describe('resolveChoice', () => {
     expect(resolveChoice(pending, 'first one')).toEqual(opts[0]!.action);
     expect(resolveChoice(pending, 'the Priya one')).toEqual(opts[0]!.action);
     expect(resolveChoice(pending, 'Sharma')).toEqual(opts[1]!.action);
+  });
+  it('resolves only bare option references', () => {
+    const pri: Clarification = { question: 'q', options: [
+      { label: 'Priya Interiors — quote', action: { t: 'help' } },
+      { label: 'Sharma Traders — invoice', action: { t: 'undo' } },
+    ] };
+    expect(resolveChoice(pri, 'Priya Interiors')).toEqual({ t: 'help' });
+    expect(resolveChoice(pri, 'the first one')).toEqual({ t: 'help' });
+    expect(resolveChoice(pri, 'option 2')).toEqual({ t: 'undo' });
+    expect(resolveChoice(pending, 'Sharma')).toEqual(opts[1]!.action);
+    expect(resolveChoice(pending, 'the Priya one')).toEqual(opts[0]!.action);
+    for (const q of ['has Sharma replied?', 'what was the first thing Sharma said', 'send the quote to Priya', 'Sharma replied yesterday about the invoice thing'])
+      expect(resolveChoice(pending, q)).toBeNull();
   });
   it('returns null when unclear', () => {
     expect(resolveChoice(pending, '5')).toBeNull();
