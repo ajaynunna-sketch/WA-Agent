@@ -24,6 +24,17 @@ describe('retryAwareLogger', () => {
     expect(JSON.stringify(calls)).not.toContain('secret');
   });
 
+  it('keeps the Baileys 7 outgoing-retry session lines with the participant only', () => {
+    const { calls, base } = fakeBase();
+    const l = retryAwareLogger(base);
+    l.debug({ participant: '123:2@lid', retryCount: 1, reason: 'x' }, 'recreating session for outgoing retry');
+    l.debug({ participant: '123:2@lid', sendToAll: false }, 'prepared session for retry resend');
+    expect(calls).toEqual([
+      { level: 'info', obj: { ids: [], participant: '123:2@lid' }, msg: 'recreating session for outgoing retry' },
+      { level: 'info', obj: { ids: [], participant: '123:2@lid' }, msg: 'prepared session for retry resend' },
+    ]);
+  });
+
   it('passes warn and error through, and child() keeps the filtering', () => {
     const { calls, base } = fakeBase();
     const c = retryAwareLogger(base).child({ class: 'x' });

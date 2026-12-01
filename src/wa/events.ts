@@ -70,8 +70,8 @@ export function handleUpsert(
 
 /** `messaging-history.set`: everything is history; group names in the synced chats seed the cache. */
 export function handleHistorySet(
-  ev: { chats?: { id: string; name?: string | null }[]; messages: proto.IWebMessageInfo[] }, own: OwnIds, names: GroupNames,
+  ev: { chats?: { id?: string | null; name?: string | null }[]; messages: proto.IWebMessageInfo[] }, own: OwnIds, names: GroupNames,
 ): WaEvent[] {
-  for (const c of ev.chats ?? []) if (c.id.endsWith('@g.us') && !names.has(c.id)) names.set(c.id, c.name);
+  for (const c of ev.chats ?? []) if (c.id?.endsWith('@g.us') && !names.has(c.id)) names.set(c.id, c.name);
   return convert(ev.messages, own, names, 'history');
 }

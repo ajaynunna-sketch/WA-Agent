@@ -44,7 +44,7 @@ export interface DisconnectContext {
 }
 
 /**
- * Baileys 6.7.24 reports every WebSocket error and every unknown stream error as 500 (badSession)
+ * Baileys (6.7.24 and 7.0.0-rc14 alike) reports every WebSocket error and every unknown stream error as 500 (badSession)
  * (Utils/generics.js getCodeFromWSError / getErrorCodeFromStreamError), so a Wi-Fi change or a
  * sleep/wake looks like a "bad session". 500 therefore reconnects with backoff; we only give up on
  * it when it repeats BAD_SESSION_GIVE_UP times and the session never opened in this process.
@@ -92,7 +92,8 @@ export type WaVersion = [number, number, number];
 /** WhatsApp answers 405 ("Connection Failure") when the client announces an outdated web version. */
 export const OUTDATED_VERSION_CODE = 405;
 
-type VersionFetcher = (opts: { timeout: number }) => Promise<{ version: WaVersion; isLatest: boolean }>;
+/** Baileys 7's fetchLatestWaWebVersion takes fetch RequestInit options (it used axios with `timeout` in 6.x). */
+type VersionFetcher = (opts: { signal: AbortSignal }) => Promise<{ version: WaVersion; isLatest: boolean }>;
 
 /**
  * Picks the WhatsApp Web version to announce. The version bundled with Baileys goes stale and
@@ -112,7 +113,7 @@ export async function resolveWaVersion(
     log.warn({ WA_VERSION: forced }, 'ignoring malformed WA_VERSION (expected like 2.3000.1056653580)');
   }
   try {
-    const r = await fetcher({ timeout: 10_000 });
+    const r = await fetcher({ signal: AbortSignal.timeout(10_000) });
     if (r.isLatest && Array.isArray(r.version) && r.version.length === 3) {
       log.info({ version: r.version.join('.') }, 'using current WhatsApp Web version');
       return r.version;
@@ -133,7 +134,6 @@ export function socketOptions(
     browser: Browsers.macOS('Desktop'),
     markOnlineOnConnect: false,
     syncFullHistory: false,
-    printQRInTerminal: false,
     generateHighQualityLinkPreview: false,
     getMessage: async (key) => cache.get(key.id),
   };
@@ -156,6 +156,12 @@ export function selfPort(getSock: () => SockLike | null, own: OwnIds, sent: Set<
     async sendToSelf(text: string): Promise<string> {
       const sock = getSock();
       if (!sock?.user?.id) throw new Error('WhatsApp not connected');
+      // Target: the owner's bare phone JID, derived only from sock.user. For LID-migrated accounts
+      // Baileys 7 still encrypts for the owner's other devices under their LID signal sessions:
+      // its signal storage maps every PN address to the LID (Signal/libsignal.js resolveLIDSignalAddress),
+      // session fetches go out by LID (messages-send.js assertSessions), and our own PN<->LID mapping is
+      // stored on connect (socket.js). Baileys 6.7.24 used PN sessions here, so the phone showed
+      // "Waiting for this message".
       const self = jidNormalizedUser(sock.user.id);
       if (self !== own.jid) throw new Error('refusing to send: logged-in account changed');
       const id = generateMessageIDV2(sock.user.id);
@@ -192,7 +198,8 @@ export async function createBaileysWa(
   cfg: Config, onEvent: (e: WaEvent) => void, opts: BaileysOptions,
 ): Promise<WaConnectionHandle> {
   const log = opts.logger.child({ module: 'wa' });
-  const baileysLogger = retryAwareLogger(opts.logger.child({ module: 'baileys' })) as unknown as UserFacingSocketConfig['logger'];
+  // Typed (no cast) so a change to Baileys' ILogger breaks the build instead of failing at runtime.
+  const baileysLogger: NonNullable<UserFacingSocketConfig['logger']> = retryAwareLogger(opts.logger.child({ module: 'baileys' }));
   const { state, saveCreds } = await useMultiFileAuthState(join(cfg.dataDir, 'auth'));
   const names = new GroupNames();
   const sentIds = new Set<string>();

@@ -11,6 +11,9 @@ const RETRY_MESSAGES = new Set([
   'will not send message again, as sent too many times',
   'recv retry request, but message not available',
   'error in sending message again',
+  // Baileys 7: session handling for our re-sends (participant only)
+  'recreating session for outgoing retry',
+  'prepared session for retry resend',
 ]);
 
 function summarize(obj: unknown): Record<string, unknown> {

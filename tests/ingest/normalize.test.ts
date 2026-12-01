@@ -20,20 +20,36 @@ describe('normalize: @lid addressing', () => {
     message: { conversation: 'Logo files sent to the client' },
   }) as unknown as proto.IWebMessageInfo;
 
-  it('group message from an @lid participant uses participantPn as the sender', () => {
-    const e = normalize(base({ remoteJid: '1203@g.us', participant: '55555:3@lid', participantPn: '919999911111:3@s.whatsapp.net' }), OWN, false);
+  it('group message from an @lid participant uses participantAlt as the sender', () => {
+    const e = normalize(base({ remoteJid: '1203@g.us', participant: '55555:3@lid', participantAlt: '919999911111:3@s.whatsapp.net' }), OWN, false);
     expect(e).toMatchObject({ kind: 'message', msg: { chatId: '1203@g.us', senderJid: '919999911111@s.whatsapp.net' } });
   });
   it('group message from an @lid participant without a PN keeps the LID', () => {
     const e = normalize(base({ remoteJid: '1203@g.us', participant: '55555:3@lid' }), OWN, false);
     expect(e).toMatchObject({ msg: { senderJid: '55555@lid' } });
   });
-  it('@lid individual chat keeps the LID chat id but records the phone JID from senderPn', () => {
-    const e = normalize(base({ remoteJid: '77777@lid', senderPn: '919812345678@s.whatsapp.net' }), OWN, false);
+  it('@lid individual chat keeps the LID chat id but records the phone JID from remoteJidAlt', () => {
+    const e = normalize(base({ remoteJid: '77777@lid', remoteJidAlt: '919812345678@s.whatsapp.net' }), OWN, false);
     expect(e).toMatchObject({ msg: { chatId: '77777@lid', senderJid: '919812345678@s.whatsapp.net', chatPhoneJid: '919812345678@s.whatsapp.net' } });
     const none = normalize(base({ remoteJid: '77777@lid' }), OWN, false);
     expect(none).toMatchObject({ msg: { chatId: '77777@lid', senderJid: '77777@lid' } });
     expect(none.kind === 'message' && none.msg.chatPhoneJid).toBeFalsy();
+  });
+  it('a phone-JID chat whose remoteJidAlt is a LID keeps the phone JID (alt is only used to replace LIDs)', () => {
+    const e = normalize(base({ remoteJid: '919812345678@s.whatsapp.net', remoteJidAlt: '77777@lid' }), OWN, false);
+    expect(e).toMatchObject({ msg: { chatId: '919812345678@s.whatsapp.net', senderJid: '919812345678@s.whatsapp.net' } });
+    expect(e.kind === 'message' && e.msg.chatPhoneJid).toBeFalsy();
+  });
+  it('own message in an @lid chat does not take remoteJidAlt as the chat phone (it may be our own alt)', () => {
+    const e = normalize(base({ remoteJid: '77777@lid', fromMe: true, remoteJidAlt: '910000000000@s.whatsapp.net' }), OWN, false);
+    expect(e).toMatchObject({ msg: { chatId: '77777@lid', senderJid: '910000000000@s.whatsapp.net', fromMe: true } });
+    expect(e.kind === 'message' && e.msg.chatPhoneJid).toBeFalsy();
+  });
+  it('ignores the Baileys 6 senderPn / participantPn fields', () => {
+    const g = normalize(base({ remoteJid: '1203@g.us', participant: '55555:3@lid', participantPn: '919999911111@s.whatsapp.net' }), OWN, false);
+    expect(g).toMatchObject({ msg: { senderJid: '55555@lid' } });
+    const d = normalize(base({ remoteJid: '77777@lid', senderPn: '919812345678@s.whatsapp.net' }), OWN, false);
+    expect(d).toMatchObject({ msg: { senderJid: '77777@lid' } });
   });
 });
 

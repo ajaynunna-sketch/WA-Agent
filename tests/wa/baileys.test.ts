@@ -37,6 +37,22 @@ describe('selfPort', () => {
     expect(cache.get(id)).toEqual({ conversation: 'hi' });
   });
 
+  it('LID-migrated account: the target is still the bare phone JID from sock.user.id, never the LID', async () => {
+    // Baileys 7 resolves the phone address to the owner's LID signal sessions itself.
+    const sock = fakeSock({ id: '910000000000:12@s.whatsapp.net', lid: '123456789:12@lid' });
+    const port = selfPort(() => sock as never, { jid: '910000000000@s.whatsapp.net', lid: '123456789@lid' }, new Set());
+    await port.sendToSelf('digest');
+    expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+    expect(sock.sendMessage.mock.calls[0]![0]).toBe('910000000000@s.whatsapp.net');
+  });
+
+  it('refuses when the logged-in phone number changed even if the LID matches', async () => {
+    const other = fakeSock({ id: '919999999999:1@s.whatsapp.net', lid: '123456789:1@lid' });
+    const port = selfPort(() => other as never, { jid: '910000000000@s.whatsapp.net', lid: '123456789@lid' }, new Set());
+    await expect(port.sendToSelf('x')).rejects.toThrow(/refusing/);
+    expect(other.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('exposes no other send method', () => {
     const port = selfPort(() => fakeSock() as never, { jid: '910000000000@s.whatsapp.net', lid: null }, new Set());
     expect(Object.keys(port).filter((k) => /send/i.test(k))).toEqual(['sendToSelf']);
@@ -145,6 +161,16 @@ describe('resolveWaVersion (WhatsApp rejects outdated clients with 405)', () => 
   it('ignores a malformed WA_VERSION', async () => {
     const fetcher = vi.fn(async () => ({ version: [2, 3000, 5] as [number, number, number], isLatest: true }));
     expect(await resolveWaVersion({ WA_VERSION: 'latest' }, fetcher, quiet)).toEqual([2, 3000, 5]);
+  });
+
+  it('passes an abort signal (Baileys 7 fetches with fetch(), which has no timeout option)', async () => {
+    const fetcher = vi.fn(async (_o: { signal: AbortSignal }) => ({ version: [2, 3000, 5] as [number, number, number], isLatest: true }));
+    await resolveWaVersion({}, fetcher, quiet);
+    expect(fetcher.mock.calls[0]![0].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('socketOptions does not pass the removed printQRInTerminal option', () => {
+    expect('printQRInTerminal' in socketOptions({} as never, {} as never)).toBe(false);
   });
 
   it('socketOptions passes the version through', () => {

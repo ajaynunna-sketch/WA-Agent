@@ -238,7 +238,20 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose
 - **Exit code 3: another copy is using this WhatsApp link, or WhatsApp could not use this session.** Make sure the same person is not running on another computer or under another name. Stop the other copy. The agent also stops with code 3 if the link reports a device mismatch, or if it fails to connect 10 times in a row without ever connecting since it started. In those cases, do the same steps as for exit code 2.
 
 Network problems (Wi-Fi changes, the Mac going to sleep, a router restart) do not stop the agent. WhatsApp reports them as a "bad session" error (code 500), but the agent just reconnects, waiting up to a minute between tries. You do not need to re-link for them.
+- **The assistant's messages show "Waiting for this message" on your phone.** Your phone could not decrypt them. This happened with older versions of the agent on accounts WhatsApp has moved to its new "LID" addressing. Update the agent and re-link once, as described in "Upgrade notes" below.
 - **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the llm-proxy or Ollama is not running.
+
+### Upgrade notes
+
+**WhatsApp library 7 (Baileys 7.0.0-rc14).** This update changes how the agent stores the WhatsApp login: it now also keeps WhatsApp's "LID" address mappings, which fix the "Waiting for this message" problem. A login saved by the old version was made without them, so after updating, start from a fresh login once for each person:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml stop agent-owner
+rm -r deployments/owner/auth
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml up -d --build agent-owner
+```
+
+Then, on the phone, remove the old "Linked device" entry for the assistant (WhatsApp > Settings > Linked devices), and scan the new QR code from the logs. Only `auth/` is deleted: the database, profile and digests stay. Do the same for every person (`deployments/<name>/auth`, service `agent-<name>`).
 
 ## Encryption at rest
 

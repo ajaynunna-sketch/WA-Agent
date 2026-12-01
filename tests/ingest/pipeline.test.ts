@@ -160,12 +160,12 @@ describe('pipeline', () => {
     expect(classifyCalls().at(-1)!.priority).toBe('classify');
   });
 
-  it('a team member posting from an @lid participant (with participantPn) is recognised as team', async () => {
+  it('a team member posting from an @lid participant (with participantAlt) is recognised as team', async () => {
     const { db, p, llm, classifyCalls } = setup({ people: [{ name: 'Ravi', phone: '+91 99999 11111', label: 'team' }] });
     await p.handle(ev(fresh({ chatId: GROUP, chatType: 'group', text: 'seed' })));
     setChatTracking(db, GROUP, true);
     const raw = {
-      key: { remoteJid: GROUP, fromMe: false, id: 'LID1', participant: '55555@lid', participantPn: '919999911111@s.whatsapp.net' },
+      key: { remoteJid: GROUP, fromMe: false, id: 'LID1', participant: '55555@lid', participantAlt: '919999911111@s.whatsapp.net' },
       pushName: 'Ravi', messageTimestamp: Math.floor((NOW - 1000) / 1000), message: { conversation: 'Sent the logo files to the client' },
     } as unknown as proto.IWebMessageInfo;
     const e = normalize(raw, ['910000000000@s.whatsapp.net'], false);

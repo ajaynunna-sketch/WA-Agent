@@ -9,7 +9,7 @@
     "dev": "tsx src/main.ts"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.24",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
     "better-sqlite3": "13.2.0",
     "node-cron": "4.6.0",
     "pino": "10.4.0",
