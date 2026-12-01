@@ -20,7 +20,7 @@ const list = (ns: number[]): string => (ns.length === 1 ? `${ns[0]}` : `${ns.sli
 function describeMessage(m: NormalizedMessage, deps: CommandDeps): string {
   const profile = deps.getProfile();
   const body = m.text ?? m.mediaCaption ?? '';
-  const media = m.mediaType ? `[${m.mediaType}${m.text || m.mediaCaption ? '' : ' — open the chat to view it'}]` : '';
+  const media = m.mediaType && m.mediaType !== 'call' ? `[${m.mediaType}${m.text || m.mediaCaption ? '' : ' — open the chat to view it'}]` : '';
   return `${senderOf(m, profile)} · ${formatWhen(m.ts, profile.timezone)}\n${[body, media].filter(Boolean).join(' ') || '(no text)'}`;
 }
 
@@ -31,7 +31,7 @@ function showOne(deps: CommandDeps, r: Resolved): string {
   const profile = deps.getProfile();
   const parts = [describeMessage(m, deps)];
   for (const a of messagesAfter(deps.db, m.chatId, m.ts, 3)) {
-    const body = a.text ?? a.mediaCaption ?? (a.mediaType ? `[${a.mediaType}]` : '');
+    const body = a.text ?? a.mediaCaption ?? (a.mediaType && a.mediaType !== 'call' ? `[${a.mediaType}]` : '');
     parts.push(`  ↳ ${senderOf(a, profile)} · ${formatWhen(a.ts, profile.timezone)}: ${body}`);
   }
   const c = getChat(deps.db, m.chatId);

@@ -41,7 +41,12 @@ const ORDINAL_WORDS: Record<string, number> = {
 };
 const HELP_LINE = 'Or say "help" for examples.';
 const MIN_HOURS = 1;
-const DIGEST_WORDS = /\b(digest|summary|summari[sz]e|update|recap|catch me up|what did i miss)\b/i;
+// The small model sometimes reads a question with a time window ("did anyone ask about pricing in the
+// last 2 days?") as a digest request. Only overrule it when the message looks like a topical question
+// and doesn't ask for a digest in so many words.
+const DIGEST_WORDS = /\b(digest|summary|summari[sz]e|recap|briefing|catch me up|what(?:'s| is| has been)? new|what (?:did|have) i miss(?:ed)?|missed anything)\b/i;
+const QUESTION_WORDS = /\b(any|anyone|anybody|did|does|do|has|have|who|which|whose|about|ask|asked|asking|is|are|was|were)\b|\?/i;
+const looksLikeQuestion = (text: string): boolean => QUESTION_WORDS.test(text) && !DIGEST_WORDS.test(text);
 const MAX_HOURS = 720;
 
 /** When the last clarification was asked, per database (for "second clarification in a row"). */
@@ -275,7 +280,7 @@ async function dispatch(turn: Turn): Promise<string> {
     case 'items': return itemsByUnderstanding(turn, ref, u);
     case 'digest': {
       // The small model reads "in the last 2 days" as a digest request; only run one when asked for.
-      if (!DIGEST_WORDS.test(turn.text)) return runAction(turn, { t: 'question', text: turn.text });
+      if (looksLikeQuestion(turn.text)) return runAction(turn, { t: 'question', text: turn.text });
       const h = u.sinceHours === undefined ? undefined : Math.min(MAX_HOURS, Math.max(MIN_HOURS, Math.round(u.sinceHours)));
       return runAction(turn, h === undefined ? { t: 'digest' } : { t: 'digest', sinceHours: h });
     }

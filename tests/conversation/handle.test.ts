@@ -540,3 +540,20 @@ describe('missed calls and digest guard', () => {
     expect(s.deps.runDigestNow).not.toHaveBeenCalled();
   });
 });
+
+describe('digest guard keeps real digest requests', () => {
+  it.each(['send me last 2 days', 'what did I miss today', "what's new since yesterday"])('"%s" with a digest reading runs a digest', async (text) => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'digest', items: [], sinceHours: 24, alternatives: [] });
+    expect(await s.say(text)).toBe('');
+    expect(s.deps.runDigestNow).toHaveBeenCalled();
+  });
+  it('"any update on the Gupta invoice in the last 2 days?" is answered as a question', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'digest', items: [], sinceHours: 48, alternatives: [] });
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: 2, kinds: [] });
+    s.llm.queueText('Nothing yet [1].');
+    await s.say('any update on the Gupta invoice in the last 2 days?');
+    expect(s.deps.runDigestNow).not.toHaveBeenCalled();
+  });
+});

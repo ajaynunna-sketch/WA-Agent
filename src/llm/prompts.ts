@@ -9,7 +9,7 @@ export interface Prompt { system: string; user: string }
 
 const msgText = (m: NormalizedMessage): string => m.text ?? m.mediaCaption ?? '';
 const mediaNote = (m: NormalizedMessage): string | undefined =>
-  m.mediaType ? `[${m.mediaType}${m.mediaCaption ? ' with caption' : ''}]` : undefined;
+  m.mediaType && m.mediaType !== 'call' ? `[${m.mediaType}${m.mediaCaption ? ' with caption' : ''}]` : undefined;
 
 export function chatDescriptor(m: NormalizedMessage, profile: Profile, chat: Chat | undefined): string {
   if (chat?.tracked && chat.client) {

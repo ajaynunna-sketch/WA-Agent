@@ -83,7 +83,10 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly 
   if (callText) {
     // Baileys turns an unanswered call into a key-only stub message (Socket/messages-recv.js 'call' handler).
     const isGroup = chatId.endsWith('@g.us');
-    const sender = bareJid(isGroup ? key.participant ?? chatId : chatId);
+    const alt = (key as WAMessageKey).remoteJidAlt;
+    const altPn = alt && !bareJid(alt).endsWith('@lid') ? bareJid(alt) : null;
+    const callPhone = !isGroup && bareJid(chatId).endsWith('@lid') ? altPn : null;
+    const sender = callPhone ?? bareJid(isGroup ? key.participant ?? chatId : chatId);
     return {
       kind: 'message',
       msg: {
@@ -92,6 +95,7 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly 
         ts: toSeconds(raw.messageTimestamp) * 1000,
         text: callText, mediaType: 'call', mediaCaption: null,
         quotedId: null, mentionsOwner: false, isHistory,
+        ...(callPhone ? { chatPhoneJid: callPhone } : {}),
       },
     };
   }

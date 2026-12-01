@@ -1,8 +1,9 @@
 import type { Db } from '../db/schema.js';
+import { callKind, callerName, dedupeCalls } from '../conversation/calls.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { chatPhoneJid, type DigestEntry, getChat, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { chatPhoneJid, type DigestEntry, getChat, listChats, listCalls, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
 import { buildDigestPrompt } from '../llm/prompts.js';
@@ -117,8 +118,8 @@ export async function buildDigest(
   const recent = messagesBetween(db, period.start, period.end, MAX_LLM_MESSAGES * 3, { excludeChatIds: mutedIds })
     .filter((m) => !m.fromMe && !isMuted(m.chatId));
   // Missed calls get their own section; they are neither media lines nor LLM input.
-  const calls = recent.filter((m) => m.mediaType === 'call').sort((a, b) => a.ts - b.ts);
-  const callIds = new Set(calls.map((m) => m.id));
+  const calls = dedupeCalls(listCalls(db, period.start, period.end).filter((m) => !isMuted(m.chatId)));
+  const callIds = new Set(recent.filter((m) => m.mediaType === 'call').map((m) => m.id));
   const mediaMsgs = recent.filter((m) => m.mediaType && m.mediaType !== 'call' && isPriority(m.chatId) && !listedSources.has(m.id));
   const mediaIds = new Set(mediaMsgs.map((m) => m.id));
   const llmMsgs = recent
@@ -145,12 +146,15 @@ export async function buildDigest(
     ...(moreOther > 0 ? [`+${moreOther} more — ask "other requests" to see all`] : []),
   ], otherRequests.length);
 
-  section('📞 *MISSED CALLS*', calls.map((m) => {
-    const c = chatOf(m.chatId);
-    const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null, phoneJid: phoneOf(m.chatId) }, m.ts, profile.timezone);
-    const kind = (m.text ?? '').replace(/^📞\s*Missed\s*/i, 'missed ').toLowerCase() || 'missed call';
-    return `• *${chatLabel(m.chatId, m)}* — ${kind} at ${hhmm(m.ts, profile.timezone)}${link ? ` · ${link}` : ''}`;
-  }), calls.length);
+  const shownCalls = calls.slice(-cap); // the newest ones, still in time order
+  section('📞 *MISSED CALLS*', [
+    ...shownCalls.map((m) => {
+      const c = chatOf(m.chatId);
+      const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null, phoneJid: phoneOf(m.chatId) }, m.ts, profile.timezone);
+      return `• *${callerName(chatLabel(m.chatId, m))}* — ${callKind(m.text)} at ${hhmm(m.ts, profile.timezone)}${link ? ` · ${link}` : ''}`;
+    }),
+    ...(calls.length > shownCalls.length ? [`+${calls.length - shownCalls.length} more — ask "missed calls today" to see all`] : []),
+  ], calls.length);
 
   const elseLines: string[] = [];
   if (llmMsgs.length) {
