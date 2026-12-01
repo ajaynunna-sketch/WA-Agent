@@ -9,6 +9,7 @@ A private assistant that reads your business WhatsApp chats and tells you what n
 - Sends you a digest twice a day (default 08:30 and 20:30) in "Message yourself".
 - Answers questions about your chats, with sources. Example: "has Acme responded on the proposal?"
 - Learns from your corrections. Example: "that's not a lead".
+- Understands plain English. Every digest item has a number you can reply to.
 
 Each person gets their own copy, their own folder and their own database. Nothing is shared between people.
 
@@ -37,11 +38,15 @@ This app links to WhatsApp as a "linked device", like WhatsApp Web. WhatsApp doe
 
 ### How much memory do I need?
 
+The assistant uses three model settings in each person's `.env` file: `LLM_MODEL_LARGE` (writes digests and answers), `LLM_MODEL_SMALL` (quick sorting) and `LLM_MODEL_UNDERSTAND` (works out what you mean). If you leave `LLM_MODEL_UNDERSTAND` alone, it uses the small model.
+
 | Computer | Setting |
 |---|---|
-| Mac with 8 GB | Use the small 3B model for everything (see step 4 of the Mac guide). It is slower and less accurate. |
+| Mac with 8 GB | Use the 3B model for everything: set `LLM_MODEL_LARGE` and `LLM_MODEL_UNDERSTAND` to `qwen2.5:3b-instruct-q4_K_M` (see step 4 of the Mac guide). It is slower and less accurate. |
 | Mac with 16 GB or more | Use the defaults. |
-| VPS | GoDaddy **VPS** (not shared hosting), 16 GB RAM or more recommended, Docker installed. |
+| VPS with 16 GB | Set `LLM_MODEL_LARGE` and `LLM_MODEL_UNDERSTAND` to `qwen2.5:7b-instruct-q4_K_M`. Expect about 15 to 40 seconds per reply. |
+
+For a VPS, use a GoDaddy **VPS** (not shared hosting), 16 GB RAM or more, with Docker installed.
 
 ## Mac guide (step by step)
 
@@ -100,10 +105,11 @@ bash scripts/new-person.sh owner Asia/Kolkata
 
 ### 4. Pick the model size (8 GB Macs only)
 
-Open `deployments/owner/.env` in TextEdit. Remove the `#` at the start of this line:
+Open `deployments/owner/.env` in TextEdit. Remove the `#` at the start of these two lines:
 
 ```
 LLM_MODEL_LARGE=qwen2.5:3b-instruct-q4_K_M
+LLM_MODEL_UNDERSTAND=qwen2.5:3b-instruct-q4_K_M
 ```
 
 Save the file. Skip this step if you have 16 GB or more.
@@ -126,7 +132,7 @@ A QR code appears in the Terminal. On your phone open WhatsApp, then Settings, t
 
 ### 7. Finish setup in WhatsApp
 
-Open "Message yourself". The assistant asks you a few questions. Answer them and pick your client groups. Then work through the First run checklist below.
+Open "Message yourself". The assistant sends a short summary of how it understands you. Say "looks good" or tell it what to change. Then pick your client groups. If you wrote a `persona.md` file first, the summary comes from that file. If not, the assistant asks you to describe yourself in your own words. Then work through the First run checklist below.
 
 ### Stop and start
 
@@ -184,31 +190,97 @@ bash scripts/new-person.sh priya Asia/Kolkata
 
 Then start `agent-priya` and scan the QR code with that person's phone, as in the guides above. Never copy `auth/` from one person to another.
 
-## What you can say to the assistant
+## Setting up someone new with a persona
 
-Send these in "Message yourself". You can use your own words. These are examples.
+You can tell the assistant who a person is before it starts. Do this for a friend or family member you set up. It saves them a lot of typing.
 
-| Say | What happens |
-|---|---|
-| `digest now` | Sends a digest right now, covering everything since the last digest. |
-| `digest for last 2 days` / `digest for today` / `digest for this week` | Sends a digest for just that period (1–30 days). Every section, including *Waiting on you*, only shows things from that period. |
-| `list my groups` | Shows your groups with numbers. |
-| `track 3 as Acme, SEO work` | Starts tracking group 3 for client Acme. |
-| `stop tracking 3` | Stops tracking group 3. |
-| `mute 5` / `unmute 5` | Silences or restores a group, phone number or name. |
-| `tag +91 98765 43210 Ravi as client` | Labels a contact: client, lead, vip, team, family, muted, other. |
-| `that's not a lead` | Corrects the last digest. The assistant learns from it, and closes (or relabels) the matching item from that digest. If several items match, it asks which one. |
-| `always treat invoices as requests` | Adds a standing rule. |
-| `show what you've learned` | Lists your rules (`#4 …`) and learned examples (`E3 "…" → not a lead`). |
-| `forget rule 4` | Removes rule #4 (asks for "yes" first). |
-| `forget example 3` | Removes learned example E3 (asks for "yes" first). |
-| `digest at 9am and 6pm, short` | Changes digest times and length. |
-| `I replied to Acme` | Closes the open item for that client. |
-| `end trial` | Turns off trial mode (digests start with "Trial digest" until you do). |
-| `pause` / `resume` | Stops or restarts the scheduled digests. The agent still reads and stores new messages while paused, and still answers you in your self-chat. |
-| `undo` | Reverts the last change (within 24 hours). |
-| `yes` / `no` | Answers a confirmation. A confirmation expires after 10 minutes. |
-| any question, like `has Acme responded on the proposal?` | Answers with a Sources block. |
+1. Add the person (this makes their folder and a `persona.md` file in it):
+
+```bash
+bash scripts/new-person.sh priya Asia/Kolkata
+```
+
+2. Open `deployments/priya/persona.md` in TextEdit. Write a few plain paragraphs below the grey notes at the top. Save it. Do this **before** the first start.
+3. Start the assistant as in the guides above.
+
+What to put in `persona.md`:
+
+- What they do, and what a normal day on WhatsApp looks like.
+- Names of clients and team. Add phone numbers with the country code if you have them.
+- What counts as a lead (a new enquiry worth following up).
+- What counts as urgent.
+- What to ignore (forwards, greetings, family groups, promotions).
+- When they want digests, and how long (short, medium or long).
+- Any standing rules.
+
+A short made-up example:
+
+```
+Meera runs Lotus Prints, a small printing shop with two staff, Arjun and Kavya.
+Most orders come on WhatsApp from regular clients like Sunrise Cafe and Blue Door Bakery,
+plus new shops asking for quotes. Those are leads. A slipping delivery date or a payment
+problem is urgent. Ignore good-morning messages, forwards and the family group.
+She would like a short digest at 9am and another at 7pm.
+```
+
+What the person sees on first start:
+
+1. A short message: "Here's how I understand you", with a summary.
+2. They reply "looks good", or tell the assistant what to change.
+3. The assistant lists their groups. They pick which ones to track and for which client.
+
+If there is no `persona.md` (or it only has the grey notes), the assistant asks them to describe themselves in their first message. Then it follows the same steps.
+
+## Talking to your assistant
+
+Send these in "Message yourself". Use your own words. These are examples. If the assistant is not sure what you mean, it asks "Did you mean 1) ... 2) ...?". Just reply with the number. Say "help" any time to see a short list.
+
+**Ask questions**
+
+- `what did Sharma say about the invoice?`
+- `has Acme responded on the proposal?`
+- Answers come with a Sources block.
+
+**Act on digest items**
+
+Every item in a digest has a number.
+
+- `2` shows item 2 in full.
+- `1 and 3 are done` closes items 1 and 3.
+- `4 is a lead` / `2 is urgent` / `5 is spam` labels an item.
+- `the Priya one is urgent` works too. Describe the item in your own words.
+- Swipe-reply to a digest message to ask about that item.
+
+Digests have sections such as *Waiting on you*, *New leads*, *Replies you were expecting*, *Other requests*, *Everything else* and *Gone stale*.
+
+**Teach it**
+
+- `Gupta's payment messages are always urgent`
+- `I don't care about the society group`
+- `that's not a lead` (it learns, and closes the matching item)
+- `what have you learned` lists your rules (`#4 ...`) and learned examples (`E3 ...`)
+- `forget rule 4` / `forget example 3` (it asks for "yes" first)
+
+**Digest periods (hours and days)**
+
+- `digest` sends one now, covering everything since the last digest.
+- `digest for today` / `digest for yesterday` / `digest for this week`
+- `last 6 hours` / `last 2 days` (1 hour up to 30 days)
+
+**Settings**
+
+- `digest at 9am and 7pm`
+- `keep it shorter`
+- `pause` / `resume` (digests stop and start; it still reads and stores messages)
+- `list my groups`, then `track group 3 for Sharma`
+- `stop tracking 3`, `mute 5` / `unmute 5`
+- `end trial` turns off trial mode (digests say "Trial digest" until you do)
+
+**Undo and help**
+
+- `undo` takes back the last change (within 24 hours).
+- `yes` / `no` answers a question. A question expires after 10 minutes.
+- `help` shows what you can say.
 
 ## If it stops
 
@@ -253,6 +325,27 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose
 ```
 
 Then, on the phone, remove the old "Linked device" entry for the assistant (WhatsApp > Settings > Linked devices), and scan the new QR code from the logs. Only `auth/` is deleted: the database, profile and digests stay. Do the same for every person (`deployments/<name>/auth`, service `agent-<name>`).
+
+## Updating to a new version
+
+Your chats, login and settings live in `deployments/` and `docker-compose.override.yml`. Do not replace those. Only replace the program files.
+
+1. Open Docker Desktop. Under Containers, press Stop on the assistant (and the proxy).
+2. In your browser, open the project page (see step 1 of the Mac guide), choose the `feat/core` branch, then **Code**, then **Download ZIP**. Unzip it.
+3. In your `WA-Agent` folder, replace the `src` folder with the new one.
+4. If they changed, also replace `README.md`, the `scripts` folder and `deployments/_template`.
+5. **Never** replace `deployments/<name>` (for example `deployments/owner`) or `docker-compose.override.yml`.
+6. Open Terminal, go to the folder, and rebuild:
+
+```bash
+cd ~/WA-Agent
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml up -d --build llm-proxy agent-owner
+```
+
+Use `agent-<name>` for each person you run.
 
 ## Encryption at rest
 
@@ -327,11 +420,12 @@ ollama run qwen2.5:3b-instruct-q4_K_M "Say hello"
 ollama list
 ```
 
-  You should see the three models. (On a VPS: `docker compose exec ollama ollama list`.) A test message through the proxy returns text, for example a reply to "digest now" or a question.
+  You should see the three models. (On a VPS: `docker compose exec ollama ollama list`.) A test message through the proxy returns text, for example a reply to "digest" or a question.
 - [ ] Added yourself with `bash scripts/new-person.sh owner Asia/Kolkata`, started `agent-owner`, saw the QR code and linked it.
-- [ ] The setup questions arrived in "Message yourself". You finished them and tracked at least 2 client groups.
-- [ ] A test contact sent "Can you share the SEO report?" in a tracked group. Within about 3 minutes, "digest now" lists it under *Waiting on you*.
-- [ ] You replied to it from your phone. The next "digest now" no longer lists it.
+- [ ] The summary ("Here's how I understand you") arrived in "Message yourself". If you wrote a `persona.md`, it matches that file. You said "looks good" and tracked at least 2 client groups.
+- [ ] A test contact sent "Can you share the SEO report?" in a tracked group. Within about 3 minutes, "digest" lists it under *Waiting on you*.
+- [ ] You replied to it from your phone. The next "digest" no longer lists it.
+- [ ] The digest items have numbers. You sent one number (like `2`) and got that item. You sent `1 is done` and it closed.
 - [ ] You asked "has <client> responded on the proposal?" and the answer has a Sources block.
 - [ ] You sent "that's not a lead" after a digest and got "Done ... undo". "show what you've learned" lists it as an example (`E1 ...`), and "forget example 1" then "yes" removes it.
 - [ ] You checked your phone's chat list: no message was sent to anyone except yourself.

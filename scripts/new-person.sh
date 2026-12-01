@@ -42,11 +42,16 @@ if [ -f "$template/profile.yaml" ]; then
     esac
   done < "$template/profile.yaml" > "$dir/profile.yaml"
 fi
+# persona.md from the template: write it before the first start (see README).
+if [ -f "$template/persona.md" ]; then
+  cp "$template/persona.md" "$dir/persona.md"
+fi
 cat > "$dir/.env" <<ENVEOF
 TZ=$tz
 # Models (defaults are used if these stay commented). On an 8 GB Mac use the 3B model for both:
 # LLM_MODEL_LARGE=qwen2.5:3b-instruct-q4_K_M
 # LLM_MODEL_SMALL=qwen2.5:3b-instruct-q4_K_M
+# LLM_MODEL_UNDERSTAND=qwen2.5:3b-instruct-q4_K_M
 # EMBED_MODEL=nomic-embed-text
 ENVEOF
 
@@ -84,7 +89,8 @@ cat <<MSG
 Created deployments/$name/ and added agent-$name to docker-compose.override.yml.
 
 Next steps:
-${chown_note}  1. Start it (Mac: add -f docker-compose.mac.yml after the first -f):
+${chown_note}  Optional: describe the person in deployments/$name/persona.md before the first start.
+  1. Start it (Mac: add -f docker-compose.mac.yml after the first -f):
        docker compose -f docker-compose.yml -f docker-compose.override.yml up -d --build agent-$name
   2. Show the QR code, then scan it in WhatsApp > Settings > Linked devices:
        docker compose -f docker-compose.yml -f docker-compose.override.yml logs -f agent-$name
