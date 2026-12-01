@@ -150,7 +150,7 @@ Your Mac must be awake and Docker Desktop and Ollama must be running for the ass
 
 1. Get a GoDaddy VPS with 16 GB RAM or more. Install Docker and Docker Compose.
 2. Turn on disk encryption (see Encryption at rest).
-3. Put this project on the server and start the AI and proxy:
+3. Put this project on the server and start the AI and the AI connector:
 
 ```bash
 docker compose -f docker-compose.yml up -d ollama llm-proxy
@@ -233,7 +233,16 @@ If there is no `persona.md` (or you wrote nothing after the `-->` line), the ass
 
 ## Talking to your assistant
 
-Send these in "Message yourself". Use your own words. These are examples. If the assistant is not sure what you mean, it asks which one you mean, with numbered options ("Did you mean 1) ... 2) ...?"). Reply with the number. Say "help" any time to see a short list.
+Send these in "Message yourself". Use your own words. These are examples. If the assistant is not sure what you mean, it asks which one you mean. It sends "Did you mean" followed by numbered lines, like this:
+
+```
+Did you mean
+1) the Priya invoice
+2) the Priya website request
+Reply with the number.
+```
+
+Reply with the number. Say "help" any time to see a short list.
 
 **Ask questions**
 
@@ -331,10 +340,21 @@ Then, on the phone, remove the old "Linked device" entry for the assistant (What
 Your chats, login and settings live in `deployments/<your name>` and `docker-compose.override.yml`. You keep those. Everything else is replaced by the new download.
 
 1. Open Docker Desktop. Under Containers, press Stop on the assistant (and `llm-proxy`, the AI connector).
-2. In your browser, open the project page (see step 1 of the Mac guide), choose the `feat/core` branch, then **Code**, then **Download ZIP**. Unzip it.
-3. Open Finder. Move your old `WA-Agent` folder aside and rename it `WA-Agent-old`.
+2. In your browser, open the project page (see step 1 of the Mac guide), choose the `feat/core` branch, then **Code**, then **Download ZIP**. It lands in your Downloads folder.
+3. Open Finder. Move your old `WA-Agent` folder to your Desktop and rename it `WA-Agent-old`.
 4. Double-click the new ZIP so it unzips. Move the new folder to your home folder and rename it `WA-Agent`.
-5. Copy these two things from `WA-Agent-old` into the new `WA-Agent`, so they replace nothing new: the `deployments/<your name>` folder (for example `deployments/owner`) and the file `docker-compose.override.yml`. Everything else comes from the new download. Keep `WA-Agent-old` until you have checked that it works.
+5. Copy these two things from `WA-Agent-old` into the new `WA-Agent`. They hold your chats, WhatsApp login and settings: the `deployments/<your name>` folder (for example `deployments/owner`) and the file `docker-compose.override.yml`. Everything else comes from the new download. Keep `WA-Agent-old` until you have checked that it works.
+
+   If you prefer Terminal, these two commands do the copying (use your own name instead of `owner`):
+
+```bash
+cp -R ~/Desktop/WA-Agent-old/deployments/owner ~/WA-Agent/deployments/
+```
+
+```bash
+cp ~/Desktop/WA-Agent-old/docker-compose.override.yml ~/WA-Agent/
+```
+
 6. Open Terminal, go to the folder, and rebuild:
 
 ```bash
