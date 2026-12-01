@@ -22,10 +22,24 @@ export interface RouterLog {
   error(obj: object, msg?: string): void;
 }
 
+export interface OnboardingFlow { start(): Promise<void>; onAnswer(text: string): Promise<'continue' | 'done'> }
+
+/**
+ * Which onboarding runs: the persona flow for a fresh profile or one already in it; an old
+ * question-by-question interview already under way finishes the old way. null once onboarding is done.
+ */
+export function onboardingFlow(p: Profile): 'persona' | 'interview' | null {
+  if (p.onboarding !== 'pending') return null;
+  return p.onboardingStep === 0 || p.personaStage !== 'none' ? 'persona' : 'interview';
+}
+
 export interface RouterDeps {
   db: Db;
   wa: Pick<WaPort, 'sendToSelf'>;
-  interview: { start(): Promise<void>; onAnswer(text: string): Promise<'continue' | 'done'> };
+  /** The old 9-question interview (profiles part-way through it). */
+  interview: OnboardingFlow;
+  /** Persona-based setup; without it every pending onboarding uses `interview`. */
+  persona?: OnboardingFlow;
   /** Handles one owner message (onboarding done) and returns the reply; '' means nothing to send. */
   converse: (m: NormalizedMessage) => Promise<string>;
   getProfile: () => Profile;
@@ -33,7 +47,7 @@ export interface RouterDeps {
 }
 
 export interface Router {
-  /** Run the onboarding interview's first question if onboarding is pending (once). */
+  /** Run the onboarding's first message if onboarding is pending (once). */
   start(): Promise<void>;
   onSelfChatMessage(m: NormalizedMessage): Promise<void>;
   /** Send to the owner's self-chat and remember the id so the echo is ignored. */
@@ -65,10 +79,14 @@ export function createRouter(deps: RouterDeps): Router {
     return id;
   }
 
+  const flowFor = (p: Profile): OnboardingFlow =>
+    (onboardingFlow(p) === 'persona' && deps.persona ? deps.persona : deps.interview);
+
   async function startOnce(): Promise<void> {
     if (started) return;
     started = true;
-    if (deps.getProfile().onboarding === 'pending') await deps.interview.start();
+    const p = deps.getProfile();
+    if (p.onboarding === 'pending') await flowFor(p).start();
   }
 
   async function handle(m: NormalizedMessage): Promise<void> {
@@ -84,9 +102,11 @@ export function createRouter(deps: RouterDeps): Router {
     try {
       if (deps.getProfile().onboarding === 'pending') {
         await startOnce(); // the first question always goes out before any answer is handled
-        log.info({ id: m.id, step: deps.getProfile().onboardingStep }, 'onboarding answer received');
-        const result = await deps.interview.onAnswer(text);
-        log.info({ id: m.id, step: deps.getProfile().onboardingStep, result }, 'onboarding answer handled');
+        const p = deps.getProfile();
+        log.info({ id: m.id, flow: onboardingFlow(p), step: p.onboardingStep, stage: p.personaStage }, 'onboarding answer received');
+        const result = await flowFor(p).onAnswer(text);
+        const q = deps.getProfile();
+        log.info({ id: m.id, step: q.onboardingStep, stage: q.personaStage, result }, 'onboarding answer handled');
         return;
       }
       const reply = await deps.converse(m);

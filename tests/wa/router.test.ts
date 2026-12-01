@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, type Profile } from '../../src/profile/profile.js';
 import { isSentByAgent } from '../../src/db/repo.js';
-import { createRouter, MODEL_DOWN_REPLY, SORRY_REPLY } from '../../src/wa/router.js';
+import { createRouter, onboardingFlow, MODEL_DOWN_REPLY, SORRY_REPLY } from '../../src/wa/router.js';
 import type { NormalizedMessage } from '../../src/types.js';
 import { FakeWa, makeMsg } from '../fakes.js';
 
@@ -174,5 +174,30 @@ describe('router error replies', () => {
     const abort = new Error('The operation was aborted due to timeout'); abort.name = 'TimeoutError';
     expect(describeFailure(abort)).toBe(MODEL_DOWN_REPLY);
     expect(describeFailure(new Error('something else'))).toBe(SORRY_REPLY);
+  });
+});
+
+describe('onboardingFlow', () => {
+  const p = (x: Record<string, unknown>) => ProfileSchema.parse(x);
+  it('picks the persona flow for a fresh or persona-in-progress profile, else the old interview', () => {
+    expect(onboardingFlow(p({ onboarding: 'pending' }))).toBe('persona');
+    expect(onboardingFlow(p({ onboarding: 'pending', onboardingStep: 3 }))).toBe('interview');
+    expect(onboardingFlow(p({ onboarding: 'pending', onboardingStep: 3, personaStage: 'confirm' }))).toBe('persona');
+    expect(onboardingFlow(p({ onboarding: 'done' }))).toBeNull();
+  });
+
+  it('routes to the persona flow when given and selected, and runs start once', async () => {
+    const db = openDb(':memory:');
+    const wa = new FakeWa();
+    const profile = ProfileSchema.parse({ onboarding: 'pending' });
+    const interview = { start: vi.fn(async () => undefined), onAnswer: vi.fn(async () => 'continue' as const) };
+    const persona = { start: vi.fn(async () => undefined), onAnswer: vi.fn(async () => 'continue' as const) };
+    const router = createRouter({ db, wa, interview, persona, converse: vi.fn(async () => ''), getProfile: () => profile });
+    await router.start();
+    await router.onSelfChatMessage(selfMsg('I run a bakery'));
+    expect(persona.start).toHaveBeenCalledTimes(1);
+    expect(persona.onAnswer).toHaveBeenCalledWith('I run a bakery');
+    expect(interview.start).not.toHaveBeenCalled();
+    expect(interview.onAnswer).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,9 @@ export const MAX_TRACKED_GROUPS = 15;
 
 export const ContactLabel = z.enum(['client', 'lead', 'vip', 'team', 'family', 'muted', 'other']);
 
+/** Marks a rule or person that came from expanding the persona (replaced when the persona is re-expanded). */
+const Source = z.enum(['persona']).optional();
+
 const ProfileObject = z.object({
   onboarding: z.enum(['pending', 'done']).default('pending'),
   onboardingStep: z.number().int().nonnegative().default(0),
@@ -17,7 +20,7 @@ const ProfileObject = z.object({
   persona: z.string().default(''),
   personaStage: z.enum(['none', 'need_persona', 'confirm', 'groups', 'done']).default('none'),
   people: z.array(z.object({
-    name: z.string(), phone: z.string(), label: ContactLabel, notes: z.string().optional(),
+    name: z.string(), phone: z.string(), label: ContactLabel, notes: z.string().optional(), source: Source,
   })).default([]),
   trackedGroups: z.array(z.object({
     jid: z.string(), name: z.string(), client: z.string(), purpose: z.string(),
@@ -32,7 +35,7 @@ const ProfileObject = z.object({
     tone: z.string().default('concise and friendly'),
   }).default({ times: ['08:30', '20:30'], maxLength: 'medium', tone: 'concise and friendly' }),
   staleAfterDays: z.number().positive().default(7),
-  rules: z.array(z.object({ id: z.number().int(), text: z.string(), createdAt: z.string() })).default([]),
+  rules: z.array(z.object({ id: z.number().int(), text: z.string(), createdAt: z.string(), source: Source })).default([]),
   nextRuleId: z.number().int().positive().optional(),
   nextExampleId: z.number().int().positive().optional(),
   examples: z.array(z.object({

@@ -13,6 +13,7 @@ import { expireStale } from './items/classify.js';
 import type { CommandDeps } from './commands/commands.js';
 import { handleOwnerMessage } from './conversation/handle.js';
 import { createInterview } from './onboarding/interview.js';
+import { createPersonaOnboarding, mergePersona } from './onboarding/persona.js';
 import { startDigestScheduler } from './digest/scheduler.js';
 import { createRouter } from './wa/router.js';
 import { isSelfChat, ownIdsFrom } from './wa/events.js';
@@ -121,10 +122,16 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     llm, wa: agentWa, db, profilePath, getProfile, setProfile,
     log: (msg, err) => log.error({ err, module: 'onboarding' }, msg),
   });
+  // The deployment folder is mounted at the data dir, so the operator's persona.md sits next to profile.yaml.
+  const persona = createPersonaOnboarding({
+    llm, wa: agentWa, db, profilePath, getProfile, setProfile, personaPath: join(cfg.dataDir, 'persona.md'),
+    log: (msg, err) => log.error({ err, module: 'onboarding' }, msg),
+  });
   const router = createRouter({
-    db, wa: agentWa, interview, getProfile,
+    db, wa: agentWa, interview, persona, getProfile,
     converse: (m) => handleOwnerMessage({
       ...cmdDeps, now,
+      mergePersona: (text) => mergePersona({ ...cmdDeps, now: now() }, text),
       // The last agent message (a digest or a group list) is the context for parsing a setting.
       lastDigestText: () => lastAgentText ?? lastDigest(db)?.content ?? null,
     }, m),

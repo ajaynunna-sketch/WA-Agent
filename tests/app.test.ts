@@ -77,11 +77,19 @@ describe('app', () => {
     expect(s.wa.sent).toHaveLength(1);
     expect(s.llm.calls).toHaveLength(0);
 
-    // skip through onboarding; half via the LID-addressed self-chat
-    for (let i = 0; i < 8; i++) s.self('skip', i % 2 ? { chatId: OWN_LID } : {});
+    // persona onboarding (no persona.md): describe yourself, confirm, no groups to pick; the second via the LID-addressed self-chat
+    expect(s.wa.sent[0]).toContain('Tell me about yourself');
+    s.llm.queueJson({ about: 'Runs an SEO agency', lead: '', urgent: '', ignore: '' });
+    s.llm.queueJson({ rules: [], digest: {} });
+    s.llm.queueJson({ people: [] });
+    s.self('I run a small SEO agency.');
+    await app.idle();
+    expect(s.wa.sent.at(-1)).toContain("Here's how I understand you");
+    s.self('looks good', { chatId: OWN_LID });
     await app.idle();
     expect(app.getProfile().onboarding).toBe('done');
-    expect(s.wa.sent.at(-1)).toBe("Setup done. I'm in trial mode — correct me anytime.");
+    expect(app.getProfile().persona).toBe('I run a small SEO agency.');
+    expect(s.wa.sent.at(-1)).toBe('All set. I\'m in trial mode — just talk to me normally, and say "help" any time.');
 
     // a client request is ingested and classified
     const req = makeMsg({ chatId: CLIENT, senderJid: CLIENT, senderName: 'Asha', text: 'Can you send the keyword report by Friday?', ts: Date.now() - 60_000 });
@@ -179,6 +187,35 @@ describe('app', () => {
     await app.idle();
     expect(s.wa.sent).toHaveLength(0);
     expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('reads persona.md from the data dir on first start', async () => {
+    const s = setup();
+    writeFileSync(join(s.dataDir, 'persona.md'), '<!-- template note -->\nI run a small SEO agency for local shops.\n');
+    s.llm.queueJson({ about: 'Runs an SEO agency for local shops', lead: '', urgent: '', ignore: '' });
+    s.llm.queueJson({ rules: [], digest: {} });
+    s.llm.queueJson({ people: [] });
+    app = await s.start();
+    await app.idle();
+    expect(s.wa.sent).toHaveLength(1);
+    expect(s.wa.sent[0]).toContain('Everything stays on this server.');
+    expect(s.wa.sent[0]).toContain('Runs an SEO agency for local shops');
+    expect(app.getProfile().persona).toBe('I run a small SEO agency for local shops.');
+    expect(app.getProfile().personaStage).toBe('confirm');
+  });
+
+  it('a persona message after onboarding is merged into the profile', async () => {
+    const s = setup({ profile: { onboarding: 'done', persona: 'I run an SEO agency.' } });
+    app = await s.start();
+    s.llm.queueJson({ kind: 'persona' });
+    s.llm.queueJson({ about: 'Runs an SEO agency', lead: '', urgent: 'Clients whose site is down', ignore: '' });
+    s.llm.queueJson({ rules: [], digest: {} });
+    s.llm.queueJson({ people: [] });
+    s.self('here is more about me: a client whose site is down is urgent');
+    await app.idle();
+    expect(app.getProfile().definitions.urgent).toBe('Clients whose site is down');
+    expect(app.getProfile().persona).toBe('I run an SEO agency.\nhere is more about me: a client whose site is down is urgent');
+    expect(s.wa.sent.at(-1)).toMatch(/undo/);
   });
 
   it('does not start the interview when onboarding is done', async () => {

@@ -120,7 +120,7 @@ type Person = Profile['people'][number];
 type Rule = Profile['rules'][number];
 type Example = Profile['examples'][number];
 /** Inverse deltas, applied to the CURRENT profile so unrelated later changes survive an undo. */
-type UndoOp =
+export type UndoOp =
   | { k: 'removeRule'; id: number }
   | { k: 'removeExample'; id: number }
   | { k: 'restoreRule'; rule: Rule }
@@ -129,7 +129,12 @@ type UndoOp =
   | { k: 'muted'; jid: string; was: boolean }
   | { k: 'digest'; times: string[]; maxLength: 'short' | 'medium' | 'long' }
   | { k: 'trackedGroup'; jid: string; prev: Profile['trackedGroups'][number] | null }
-  | { k: 'trial'; prev: boolean };
+  | { k: 'trial'; prev: boolean }
+  /** Reverses a persona merge: restores the previous persona-derived fields, rules and people. */
+  | {
+    k: 'persona'; about: string; definitions: Profile['definitions']; digest: Profile['digest']; persona: string;
+    rulesAdded: number[]; rulesRemoved: Rule[]; peopleAdded: Person[]; peopleRemoved: Person[];
+  };
 export interface UndoPayload { ops?: UndoOp[]; chats?: ChatSnap[]; reopen?: number[]; kinds?: { id: number; kind: ItemKind }[]; digest?: boolean }
 
 function applyUndoOp(p: Profile, op: UndoOp): Profile {
@@ -156,6 +161,16 @@ function applyUndoOp(p: Profile, op: UndoOp): Profile {
       return { ...p, trackedGroups: op.prev ? [...rest, op.prev] : rest };
     }
     case 'trial': return { ...p, trial: op.prev };
+    case 'persona': {
+      const same = (a: Person, b: Person): boolean => a.name === b.name && a.phone === b.phone && a.label === b.label;
+      const rules = [
+        ...p.rules.filter((r) => !op.rulesAdded.includes(r.id)),
+        ...op.rulesRemoved.filter((r) => !p.rules.some((x) => x.id === r.id)),
+      ].sort((a, b) => a.id - b.id);
+      const kept = p.people.filter((x) => !op.peopleAdded.some((a) => same(a, x)));
+      const people = [...kept, ...op.peopleRemoved.filter((r) => !kept.some((x) => same(x, r)))];
+      return { ...p, about: op.about, definitions: op.definitions, digest: op.digest, persona: op.persona, rules, people };
+    }
   }
 }
 

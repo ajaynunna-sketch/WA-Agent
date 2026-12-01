@@ -13,10 +13,11 @@ const RETRY_PREFIX = "Sorry, I didn't catch that.";
 export const MODEL_DOWN = "My model isn't reachable right now — send your answer again in a minute.";
 
 /** The answer could not be understood (as opposed to the model being unreachable). */
-class AnswerFormatError extends Error {}
-const isFormatError = (err: unknown): boolean =>
+export class AnswerFormatError extends Error {}
+export const isFormatError = (err: unknown): boolean =>
   err instanceof LlmFormatError || err instanceof AnswerFormatError || err instanceof z.ZodError;
-const GROUPS_FAILED = "I couldn't load your groups — you can do this later with 'list my groups'.";
+export const GROUPS_FAILED = "I couldn't load your groups — you can do this later with 'list my groups'.";
+export const NO_GROUPS = "I couldn't find any groups — you can do this later with 'list my groups'.";
 
 export const QUESTIONS: string[] = [
   'What is your business, and what is your role in it?',
@@ -32,12 +33,13 @@ export const QUESTIONS: string[] = [
 const GROUP_STEP = QUESTIONS.length - 1;
 const KINDS: OnboardingKind[] = ['about', 'clients', 'team', 'lead', 'urgent', 'ignore', 'questions', 'digest', 'groups'];
 
-const NAME_MAX = 60;
-const TEXT_MAX = 500;
-const clean = (s: string, max: number): string => s.replace(/\s+/g, ' ').trim().slice(0, max);
-const name = (s: string): string => clean(s, NAME_MAX);
-const text = (s: string): string => clean(s, TEXT_MAX);
-const phone = (s: string): string => { const d = s.replace(/\D/g, ''); return d ? `+${d}` : ''; };
+export const NAME_MAX = 60;
+export const TEXT_MAX = 500;
+// Sanitisers for anything the model or the owner wrote that ends up in the profile.
+export const clean = (s: string, max: number): string => s.replace(/\s+/g, ' ').trim().slice(0, max);
+export const name = (s: string): string => clean(s, NAME_MAX);
+export const text = (s: string): string => clean(s, TEXT_MAX);
+export const phone = (s: string): string => { const d = s.replace(/\D/g, ''); return d ? `+${d}` : ''; };
 
 const Contact = z.object({ name: z.string(), phone: z.string().default('') });
 const Schemas = {
@@ -56,6 +58,9 @@ const Schemas = {
     groups: z.array(z.object({ index: z.number().int(), client: z.string().default(''), purpose: z.string().default('') })),
   }),
 };
+/** The owner's group choice, as extracted by the model from "3 Sharma website, 5 Gupta SEO". */
+export const GroupsAnswer = Schemas.groups;
+export type GroupsAnswer = z.infer<typeof GroupsAnswer>;
 
 export interface InterviewDeps {
   llm: LlmClient;
@@ -67,7 +72,7 @@ export interface InterviewDeps {
   log?: (msg: string, err: unknown) => void;
 }
 
-type Group = { id: string; name: string };
+export type Group = { id: string; name: string };
 
 function mergePeople(p: Profile, label: 'client' | 'team', contacts: { name: string; phone: string }[]): Profile {
   let people = p.people;
@@ -82,15 +87,16 @@ function mergePeople(p: Profile, label: 'client' | 'team', contacts: { name: str
 }
 
 /** Use the exact stored client name when the owner's text names an existing client (case-insensitive, whitespace-collapsed). */
-function resolveClient(p: Profile, raw: string): string {
+export function resolveClient(p: Profile, raw: string): string {
   const c = name(raw);
   const lc = c.toLowerCase();
   const exact = p.people.find((x) => x.label === 'client' && clean(x.name, NAME_MAX).toLowerCase() === lc);
   return exact && lc ? exact.name : c;
 }
 
-const MAX_DIGEST_TIMES = 6;
-function normalizeTime(raw: string): string | null {
+export const MAX_DIGEST_TIMES = 6;
+/** "9am", "9:30 pm", "19.00" → "HH:mm", or null. */
+export function normalizeTime(raw: string): string | null {
   const m = raw.trim().match(/^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?$/i);
   if (!m) return null;
   let h = Number(m[1]);
@@ -99,6 +105,56 @@ function normalizeTime(raw: string): string | null {
   if (ap) { if (h < 1 || h > 12) return null; h = (h % 12) + (ap === 'pm' ? 12 : 0); }
   if (h > 23 || min > 59) return null;
   return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+/** The owner's groups sorted by name (the numbering shown to them), or null when they can't be loaded. */
+export async function listGroupsSorted(wa: Pick<WaPort, 'listGroups'>): Promise<Group[] | null> {
+  try {
+    const gs = await wa.listGroups();
+    return [...gs].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  } catch {
+    return null;
+  }
+}
+
+/** "1. Alpha\n2. Cricket" for the sorted groups. */
+export const numberedGroups = (gs: Group[]): string => gs.map((g, i) => `${i + 1}. ${clean(g.name, NAME_MAX)}`).join('\n');
+
+/**
+ * Tracks the groups the owner picked by number from `gs` (the list they were shown). Throws
+ * AnswerFormatError when groups were named but none is in the list.
+ */
+export function applyGroups(db: Db, gs: Group[], r: GroupsAnswer, p: Profile): { profile: Profile; note?: string } {
+  const seen = new Set<number>();
+  const ignored: number[] = [];
+  const valid = r.groups.filter((g) => {
+    if (!Number.isInteger(g.index) || g.index < 1 || g.index > gs.length) { ignored.push(g.index); return false; }
+    if (seen.has(g.index)) return false;
+    seen.add(g.index);
+    return true;
+  });
+  if (r.groups.length > 0 && valid.length === 0) throw new AnswerFormatError('no valid group index');
+  const chosen = valid.slice(0, MAX_TRACKED_GROUPS);
+  const notes: string[] = [];
+  if (ignored.length) notes.push(`Ignored: ${[...new Set(ignored)].join(', ')} (not in the list).`);
+  if (valid.length > MAX_TRACKED_GROUPS) {
+    notes.push(`You picked ${valid.length} groups; I can track up to ${MAX_TRACKED_GROUPS}, so I tracked the first ${MAX_TRACKED_GROUPS}.`);
+  }
+  let profile = p;
+  for (const c of chosen) {
+    const g = gs[c.index - 1]!;
+    const client = resolveClient(profile, c.client);
+    const purpose = text(c.purpose);
+    try {
+      profile = trackGroup(profile, { jid: g.id, name: name(g.name), client, purpose });
+    } catch (e) {
+      if (e instanceof TrackLimitError) { notes.push(`I can track up to ${MAX_TRACKED_GROUPS} groups, so I stopped there.`); break; }
+      throw e;
+    }
+    upsertChat(db, { id: g.id, type: 'group', name: g.name });
+    setChatTracking(db, g.id, true, client, purpose);
+  }
+  return { profile, note: notes.join(' ') || undefined };
 }
 
 export function createInterview(deps: InterviewDeps): {
@@ -118,13 +174,8 @@ export function createInterview(deps: InterviewDeps): {
 
   async function loadGroups(): Promise<Group[] | null> {
     if (groupCache) return groupCache;
-    try {
-      const gs = await wa.listGroups();
-      groupCache = [...gs].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-      return groupCache;
-    } catch {
-      return null;
-    }
+    groupCache = await listGroupsSorted(wa);
+    return groupCache;
   }
 
   /** Resolves a name / phone / JID the owner wants muted to one chat JID (like the mute command), or null. */
@@ -158,7 +209,7 @@ export function createInterview(deps: InterviewDeps): {
     if (step !== GROUP_STEP) return n + QUESTIONS[step]!;
     const gs = await loadGroups();
     if (!gs || gs.length === 0) return null;
-    const list = gs.map((g, i) => `${i + 1}. ${clean(g.name, NAME_MAX)}`).join('\n');
+    const list = numberedGroups(gs);
     return `${n}${QUESTIONS[step]}\n${list}\nReply like "3 Sharma Traders website, 5 Sharma Traders SEO", or "skip".`;
   }
 
@@ -196,7 +247,7 @@ export function createInterview(deps: InterviewDeps): {
         return 'continue';
       }
       // groups step with nothing to list
-      await send(groupCache && groupCache.length === 0 ? "I couldn't find any groups — you can do this later with 'list my groups'." : GROUPS_FAILED);
+      await send(groupCache && groupCache.length === 0 ? NO_GROUPS : GROUPS_FAILED);
       commit({ ...deps.getProfile(), onboardingStep: step + 1 });
     }
   }
@@ -253,42 +304,11 @@ export function createInterview(deps: InterviewDeps): {
           note: notes.join(' ') || undefined,
         };
       }
-      case 'groups': return applyGroups(await call(Schemas.groups), p);
-    }
-  }
-
-  async function applyGroups(r: z.infer<typeof Schemas.groups>, p: Profile): Promise<{ profile: Profile; note?: string }> {
-    const gs = (await loadGroups()) ?? [];
-    const seen = new Set<number>();
-    const ignored: number[] = [];
-    const valid = r.groups.filter((g) => {
-      if (!Number.isInteger(g.index) || g.index < 1 || g.index > gs.length) { ignored.push(g.index); return false; }
-      if (seen.has(g.index)) return false;
-      seen.add(g.index);
-      return true;
-    });
-    if (r.groups.length > 0 && valid.length === 0) throw new AnswerFormatError('no valid group index');
-    const chosen = valid.slice(0, MAX_TRACKED_GROUPS);
-    const notes: string[] = [];
-    if (ignored.length) notes.push(`Ignored: ${[...new Set(ignored)].join(', ')} (not in the list).`);
-    if (valid.length > MAX_TRACKED_GROUPS) {
-      notes.push(`You picked ${valid.length} groups; I can track up to ${MAX_TRACKED_GROUPS}, so I tracked the first ${MAX_TRACKED_GROUPS}.`);
-    }
-    let profile = p;
-    for (const c of chosen) {
-      const g = gs[c.index - 1]!;
-      const client = resolveClient(profile, c.client);
-      const purpose = text(c.purpose);
-      try {
-        profile = trackGroup(profile, { jid: g.id, name: name(g.name), client, purpose });
-      } catch (e) {
-        if (e instanceof TrackLimitError) { notes.push(`I can track up to ${MAX_TRACKED_GROUPS} groups, so I stopped there.`); break; }
-        throw e;
+      case 'groups': {
+        const r = await call(Schemas.groups);
+        return applyGroups(db, (await loadGroups()) ?? [], r, p);
       }
-      upsertChat(db, { id: g.id, type: 'group', name: g.name });
-      setChatTracking(db, g.id, true, client, purpose);
     }
-    return { profile, note: notes.join(' ') || undefined };
   }
 
   return {
