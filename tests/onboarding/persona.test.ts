@@ -284,6 +284,33 @@ describe('persona onboarding', () => {
     for (const t of ['no', 'looks good but add Gupta', 'urgent is payments', '']) expect(isLooksGood(t)).toBe(false);
   });
 
+  it('isLooksGood accepts short confirmations made of confirmation words', () => {
+    for (const t of ['yes looks good', 'all good', 'Sounds good!', 'yes correct', 'yep spot on', "that's perfect 👍", '👍', 'Yeah, all correct']) {
+      expect(isLooksGood(t), t).toBe(true);
+    }
+    for (const t of ['yes but my business is bakery', 'not right', 'yes yes yes yes yes yes yes', 'good leads are urgent', 'no thats wrong']) {
+      expect(isLooksGood(t), t).toBe(false);
+    }
+  });
+
+  it('"yes looks good" moves on to groups; "yes but my business is X" is a correction', async () => {
+    const s = setup({}, PERSONA);
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    queueExpansion(s.llm);
+    await s.flow.start();
+    expect(await s.flow.onAnswer('yes looks good')).toBe('continue');
+    expect(s.profile.personaStage).toBe('groups');
+
+    const t = setup({}, PERSONA);
+    queueExpansion(t.llm);
+    await t.flow.start();
+    const calls = t.llm.calls.length;
+    queueExpansion(t.llm);
+    await t.flow.onAnswer('yes but my business is a bakery');
+    expect(t.llm.calls.length).toBeGreaterThan(calls); // treated as a correction (re-expanded)
+    expect(t.profile.personaStage).toBe('confirm');
+  });
+
   it('in-progress old interview (step 3) continues the old flow', async () => {
     const s = setup({ onboardingStep: 3 }, PERSONA);
     const interview = createInterview(s.deps);

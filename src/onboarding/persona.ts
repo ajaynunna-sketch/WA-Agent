@@ -246,11 +246,20 @@ export function personaSummary(p: Profile): string {
 // ---------- "looks good" ----------
 
 const LOOKS_GOOD = new Set(['yes', 'looks good', 'correct', 'thats right', 'perfect', 'ok', 'okay', 'fine']);
+/** Words a short confirmation may be made of ("yes looks good", "all good", "sounds good", "spot on"). */
+const CONFIRM_WORDS = new Set([
+  'yes', 'yeah', 'yep', 'ok', 'okay', 'looks', 'look', 'good', 'great', 'fine', 'correct', 'right', 'perfect',
+  'sounds', 'all', 'thats', 'its', 'spot', 'on', 'exactly', 'sure',
+]);
+const MAX_CONFIRM_WORDS = 6;
 
 /** A plain confirmation of the summary; anything else is a correction. */
 export function isLooksGood(t: string): boolean {
   const n = t.toLowerCase().replace(/[‘’']/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return LOOKS_GOOD.has(n);
+  if (LOOKS_GOOD.has(n)) return true;
+  const words = n ? n.split(' ') : [];
+  if (words.length === 0) return t.includes('👍') && !/[\p{L}\p{N}]/u.test(t);
+  return words.length <= MAX_CONFIRM_WORDS && words.every((w) => CONFIRM_WORDS.has(w));
 }
 
 // ---------- the onboarding flow ----------
