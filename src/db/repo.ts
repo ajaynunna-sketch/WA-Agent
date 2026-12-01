@@ -34,6 +34,8 @@ export interface Digest {
   content: string;
 }
 
+export interface DigestEntry { n: number; itemId: number | null; messageId: string | null; chatId: string; line: string }
+
 type Row = Record<string, any>;
 
 // ---------- messages ----------
@@ -224,6 +226,11 @@ export function insertItem(db: Db, i: Omit<Item, 'id' | 'closedAt' | 'closedBy' 
   return Number(res.lastInsertRowid);
 }
 
+export function getItem(db: Db, id: number): Item | undefined {
+  const r = db.prepare('SELECT * FROM items WHERE id = ?').get(id) as Row | undefined;
+  return r && toItem(r);
+}
+
 export function listItems(
   db: Db,
   f: { status?: Item['status']; chatIds?: string[]; kind?: ItemKind; since?: number; openedBefore?: number; openedAtOrBefore?: number } = {},
@@ -308,14 +315,45 @@ export function insertDigest(db: Db, d: Omit<Digest, 'id'>): number {
   return Number(res.lastInsertRowid);
 }
 
+function toDigest(r: Row): Digest {
+  return {
+    id: r.id, sentAt: r.sent_at, periodStart: r.period_start, periodEnd: r.period_end,
+    trial: !!r.trial, content: r.content,
+  };
+}
+
 export function lastDigest(db: Db): Digest | undefined {
   const r = db.prepare('SELECT * FROM digests ORDER BY sent_at DESC, id DESC LIMIT 1').get() as Row | undefined;
-  return (
-    r && {
-      id: r.id, sentAt: r.sent_at, periodStart: r.period_start, periodEnd: r.period_end,
-      trial: !!r.trial, content: r.content,
-    }
+  return r && toDigest(r);
+}
+
+export function getDigest(db: Db, id: number): Digest | undefined {
+  const r = db.prepare('SELECT * FROM digests WHERE id = ?').get(id) as Row | undefined;
+  return r && toDigest(r);
+}
+
+export function insertDigestEntries(db: Db, digestId: number, entries: DigestEntry[]): void {
+  const ins = db.prepare(
+    'INSERT OR REPLACE INTO digest_entries (digest_id, n, item_id, message_id, chat_id, line) VALUES (?,?,?,?,?,?)',
   );
+  db.transaction(() => {
+    for (const e of entries) ins.run(digestId, e.n, e.itemId, e.messageId, e.chatId, e.line);
+  })();
+}
+
+export function digestEntries(db: Db, digestId: number): DigestEntry[] {
+  const rows = db.prepare('SELECT * FROM digest_entries WHERE digest_id = ? ORDER BY n').all(digestId) as Row[];
+  return rows.map((r) => ({ n: r.n, itemId: r.item_id, messageId: r.message_id, chatId: r.chat_id, line: r.line }));
+}
+
+/** Remembers that a sent WhatsApp message id is a chunk of the given digest (for quoted replies). */
+export function recordDigestMessage(db: Db, messageId: string, digestId: number): void {
+  db.prepare('INSERT OR REPLACE INTO digest_messages (message_id, digest_id) VALUES (?,?)').run(messageId, digestId);
+}
+
+export function digestIdForMessage(db: Db, messageId: string): number | undefined {
+  const r = db.prepare('SELECT digest_id FROM digest_messages WHERE message_id = ?').get(messageId) as Row | undefined;
+  return r?.digest_id;
 }
 
 export function markItemStale(db: Db, id: number, at: number): void {

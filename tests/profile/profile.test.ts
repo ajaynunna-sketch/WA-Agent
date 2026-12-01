@@ -9,6 +9,15 @@ import { renderProfileContext } from '../../src/profile/context.js';
 const tmp = () => join(mkdtempSync(join(tmpdir(), 'prof-')), 'profile.yaml');
 const grp = (i: number) => ({ jid: `120${i}@g.us`, name: `G${i}`, client: `C${i}`, purpose: 'p' });
 
+describe('profile persona fields', () => {
+  it('defaults persona and personaStage', () => {
+    const p = ProfileSchema.parse({});
+    expect(p.persona).toBe('');
+    expect(p.personaStage).toBe('none');
+    expect(ProfileSchema.parse({ personaStage: 'groups', persona: 'x' }).personaStage).toBe('groups');
+  });
+});
+
 describe('profile', () => {
   it('template profile validates', () => {
     const p = loadProfile(fileURLToPath(new URL('../../deployments/_template/profile.yaml', import.meta.url)));

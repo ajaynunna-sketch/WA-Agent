@@ -1,6 +1,6 @@
 import type { ZodType } from 'zod';
 import type { Config } from '../config.js';
-import type { LlmClient, Priority } from '../types.js';
+import type { LlmClient, LlmSize, Priority } from '../types.js';
 
 export class LlmFormatError extends Error {
   constructor(message: string) {
@@ -27,9 +27,9 @@ export function createLlmClient(cfg: Config, fetchImpl: typeof fetch = fetch): L
     return res.json();
   }
 
-  async function chat(o: { system: string; user: string; priority: Priority; size: 'small' | 'large' }, json: boolean): Promise<string> {
+  async function chat(o: { system: string; user: string; priority: Priority; size: LlmSize }, json: boolean): Promise<string> {
     const data = (await post('/api/chat', {
-      model: o.size === 'large' ? cfg.modelLarge : cfg.modelSmall,
+      model: o.size === 'large' ? cfg.modelLarge : o.size === 'understand' ? cfg.modelUnderstand : cfg.modelSmall,
       stream: false,
       ...(json ? { format: 'json' } : {}),
       messages: [
@@ -43,7 +43,7 @@ export function createLlmClient(cfg: Config, fetchImpl: typeof fetch = fetch): L
   }
 
   return {
-    async json<T>(o: { system: string; user: string; schema: ZodType<T>; priority: Priority; size: 'small' | 'large' }): Promise<T> {
+    async json<T>(o: { system: string; user: string; schema: ZodType<T>; priority: Priority; size: LlmSize }): Promise<T> {
       let lastErr = '';
       for (let attempt = 0; attempt < 2; attempt++) {
         const content = await chat(o, true);

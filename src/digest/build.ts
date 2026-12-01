@@ -2,7 +2,7 @@ import type { Db } from '../db/schema.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { chatPhoneJid, getChat, getMessage, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { chatPhoneJid, type DigestEntry, getChat, getMessage, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
 import { buildDigestPrompt } from '../llm/prompts.js';
@@ -49,7 +49,7 @@ export async function buildDigest(
   deps: { db: Db; llm: LlmClient; profile: Profile; now?: number | (() => number) },
   period: { start: number; end: number },
   opts: { catchingUp?: boolean; /** Set for an asked-for window ("last 2 days"): every section is limited to it. */ windowLabel?: string } = {},
-): Promise<string[]> {
+): Promise<{ chunks: string[]; entries: DigestEntry[] }> {
   const { db, llm, profile } = deps;
   const now = typeof deps.now === 'function' ? deps.now() : deps.now ?? Date.now();
   expireStale(db, profile, now);
@@ -83,7 +83,18 @@ export async function buildDigest(
     ).name;
   };
   // WhatsApp formatting: *bold* names, _italic_ age. The summary stays verbatim (corrections match on it).
-  const itemLine = (i: Item): string => `• *${chatLabel(i.chatId)}* — ${i.summary}  _(${relAge(now - i.openedAt)})_`;
+  // Numbered continuously across sections, in display order; every numbered line gets an entry.
+  const entries: DigestEntry[] = [];
+  const numbered = (e: Omit<DigestEntry, 'n' | 'line'>, text: (n: number) => string): string => {
+    const n = entries.length + 1;
+    const line = text(n);
+    entries.push({ ...e, n, line });
+    return line;
+  };
+  const itemLine = (i: Item): string => numbered(
+    { itemId: i.id, messageId: i.sourceMessageId, chatId: i.chatId },
+    (n) => `${n}. *${chatLabel(i.chatId)}* — ${i.summary}  _(${relAge(now - i.openedAt)})_`,
+  );
 
   const inPeriod = (ts: number): boolean => ts >= period.start && ts <= period.end;
   const live = (items: Item[]): Item[] => items.filter((i) => !isMuted(i.chatId));
@@ -148,7 +159,10 @@ export async function buildDigest(
   for (const m of [...mediaMsgs].sort((a, b) => a.ts - b.ts)) {
     const c = chatOf(m.chatId);
     const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null, phoneJid: phoneOf(m.chatId) }, m.ts, profile.timezone);
-    elseLines.push(`📎 *${chatLabel(m.chatId, m)}* sent ${/^[aeiou]/.test(m.mediaType!) ? 'an' : 'a'} ${m.mediaType} at ${hhmm(m.ts, profile.timezone)} — open chat${link ? ` ${link}` : ''}`);
+    elseLines.push(numbered(
+      { itemId: null, messageId: m.id, chatId: m.chatId },
+      (n) => `${n}. 📎 *${chatLabel(m.chatId, m)}* sent ${/^[aeiou]/.test(m.mediaType!) ? 'an' : 'a'} ${m.mediaType} at ${hhmm(m.ts, profile.timezone)} — open chat${link ? ` ${link}` : ''}`,
+    ));
   }
   section('💬 *EVERYTHING ELSE*', elseLines);
   section('🕸️ *GONE STALE*', stale.map(itemLine), stale.length);
@@ -158,5 +172,5 @@ export async function buildDigest(
   if (opts.catchingUp) head.push('⏳ Still catching up on history.');
   head.push(opts.windowLabel ? `📅 *Digest for ${opts.windowLabel}*` : `📅 *Digest · ${formatWhen(now, profile.timezone)}*`);
   const body = sections.length ? sections : [`✅ Nothing new since ${formatWhen(period.start, profile.timezone)}.`];
-  return splitForWhatsApp([head.join('\n'), ...body].join(`\n${SEPARATOR}\n`));
+  return { chunks: splitForWhatsApp([head.join('\n'), ...body].join(`\n${SEPARATOR}\n`)), entries };
 }

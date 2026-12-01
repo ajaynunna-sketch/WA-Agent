@@ -18,6 +18,13 @@ function stub(...responses: (() => Response)[]) {
 }
 
 describe('llm client', () => {
+  it('uses modelUnderstand for size understand', async () => {
+    const c2 = loadConfig({ LLM_PROXY_URL: 'http://proxy:8080', LLM_MODEL_UNDERSTAND: 'und-model' } as NodeJS.ProcessEnv);
+    const { f, calls } = stub(() => reply('hi'));
+    expect(await createLlmClient(c2, f).text({ system: 's', user: 'u', priority: 'ask', size: 'understand' })).toBe('hi');
+    expect(JSON.parse(calls[0].init.body as string).model).toBe('und-model');
+  });
+
   it('aborts a request that takes longer than LLM_TIMEOUT_MS', async () => {
     const slowCfg = loadConfig({ LLM_PROXY_URL: 'http://proxy:8080', LLM_TIMEOUT_MS: '50' } as NodeJS.ProcessEnv);
     let signal: AbortSignal | undefined;

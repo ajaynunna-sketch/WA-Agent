@@ -288,7 +288,7 @@ describe('executeCommand', () => {
   it('digest_now passes an optional window in days (1..30)', async () => {
     const s = setup();
     await run(s, { type: 'digest_now', sinceDays: 2 });
-    expect(s.deps.runDigestNow).toHaveBeenLastCalledWith({ sinceDays: 2 });
+    expect(s.deps.runDigestNow).toHaveBeenLastCalledWith({ sinceHours: 48 });
     await run(s, { type: 'digest_now' });
     expect(s.deps.runDigestNow).toHaveBeenLastCalledWith({});
   });
@@ -391,5 +391,14 @@ describe('parser context', () => {
     llm.queueJson({ type: 'not_a_command' });
     await parseCommand(llm, 'x', 'short message');
     expect(llm.calls[1]!.user).toContain('"short message"');
+  });
+});
+
+describe('parserContext numbered lines', () => {
+  it('keeps "N. " item lines of a long digest', async () => {
+    const { parserContext } = await import('../../src/commands/commands.js');
+    const text = ['📅 *Digest*', ...Array.from({ length: 5 }, (_, i) => `${i + 1}. *Acme* — item ${i}  _(1h ago)_`), ...Array.from({ length: 200 }, () => 'filler filler filler filler')].join('\n');
+    const out = parserContext(text, 400);
+    for (let i = 1; i <= 5; i++) expect(out).toContain(`${i}. *Acme* — item ${i - 1}`);
   });
 });

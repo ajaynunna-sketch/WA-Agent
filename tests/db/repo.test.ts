@@ -3,6 +3,7 @@ import { loadConfig } from '../../src/config.js';
 import { openDb } from '../../src/db/schema.js';
 import {
   closeItem, deleteMessage, getChat, getMessage, insertEmbedding, insertExpectation, insertItem,
+  digestEntries, digestIdForMessage, getDigest, getItem, insertDigest, insertDigestEntries, recordDigestMessage,
   listItems, listOpenExpectations, messagesBetween, setChatTracking, upsertChat, upsertMessage,
 } from '../../src/db/repo.js';
 import type { NormalizedMessage } from '../../src/types.js';
@@ -117,7 +118,38 @@ describe('messagesBetween', () => {
   });
 });
 
+describe('digest entries', () => {
+  it('digest entries and chunk ids round-trip', () => {
+    const db = openDb(':memory:');
+    const id = insertDigest(db, { sentAt: 5, periodStart: 1, periodEnd: 5, trial: false, content: 'c' });
+    insertDigestEntries(db, id, [
+      { n: 2, itemId: null, messageId: 'mm', chatId: 'c1', line: '2. b' },
+      { n: 1, itemId: 7, messageId: null, chatId: 'c1', line: '1. a' },
+    ]);
+    recordDigestMessage(db, 'chunk1', id);
+    recordDigestMessage(db, 'chunk2', id);
+    expect(digestIdForMessage(db, 'chunk2')).toBe(id);
+    expect(digestIdForMessage(db, 'nope')).toBeUndefined();
+    expect(digestEntries(db, id).map((e) => e.n)).toEqual([1, 2]);
+    expect(digestEntries(db, id)[0]).toEqual({ n: 1, itemId: 7, messageId: null, chatId: 'c1', line: '1. a' });
+    expect(getDigest(db, id)?.content).toBe('c');
+    expect(getDigest(db, 999)).toBeUndefined();
+  });
+  it('getItem returns an item or undefined', () => {
+    const db = openDb(':memory:');
+    upsertMessage(db, msg());
+    const id = insertItem(db, { chatId: 'c1@s.whatsapp.net', sourceMessageId: 'm1', kind: 'request', summary: 's', openedAt: 1 });
+    expect(getItem(db, id)?.summary).toBe('s');
+    expect(getItem(db, id + 1)).toBeUndefined();
+  });
+});
+
 describe('loadConfig', () => {
+  it('modelUnderstand defaults to modelSmall and can be overridden', () => {
+    expect(loadConfig({}).modelUnderstand).toBe(loadConfig({}).modelSmall);
+    expect(loadConfig({ LLM_MODEL_UNDERSTAND: 'qwen-u' }).modelUnderstand).toBe('qwen-u');
+    expect(loadConfig({ LLM_MODEL_SMALL: 'sm' }).modelUnderstand).toBe('sm');
+  });
   it('defaults', () => {
     const c = loadConfig({});
     expect(c.backfillDays).toBe(14);

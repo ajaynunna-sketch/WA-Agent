@@ -1,4 +1,4 @@
-import type { LlmClient, NormalizedMessage, Priority, WaPort } from '../src/types.js';
+import type { LlmClient, LlmSize, NormalizedMessage, Priority, WaPort } from '../src/types.js';
 import type { ZodType } from 'zod';
 
 export interface FakeLlmCall { kind: 'json' | 'text' | 'embed'; system: string; user: string; priority: Priority }
@@ -39,14 +39,14 @@ export class FakeLlm implements LlmClient {
     if (e) throw e;
   }
 
-  async json<T>(o: { system: string; user: string; schema: ZodType<T>; priority: Priority; size: 'small' | 'large' }): Promise<T> {
+  async json<T>(o: { system: string; user: string; schema: ZodType<T>; priority: Priority; size: LlmSize }): Promise<T> {
     this.calls.push({ kind: 'json', system: o.system, user: o.user, priority: o.priority });
     this.maybeFail();
     if (this.jsonQ.length === 0) throw new Error('FakeLlm: no queued json response');
     return o.schema.parse(this.jsonQ.shift());
   }
 
-  async text(o: { system: string; user: string; priority: Priority; size: 'small' | 'large' }): Promise<string> {
+  async text(o: { system: string; user: string; priority: Priority; size: LlmSize }): Promise<string> {
     this.calls.push({ kind: 'text', system: o.system, user: o.user, priority: o.priority });
     this.maybeFail();
     const t = this.textQ.shift();

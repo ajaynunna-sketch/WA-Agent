@@ -54,6 +54,17 @@ function ctxOf(m: proto.IMessage): proto.IContextInfo | null {
   );
 }
 
+const QUOTED_MAX = 4000;
+
+function quotedTextOf(ctx: proto.IContextInfo | null): string | null {
+  const q = ctx?.quotedMessage ? unwrap(ctx.quotedMessage) : null;
+  if (!q) return null;
+  const t =
+    q.conversation || q.extendedTextMessage?.text || q.imageMessage?.caption || q.videoMessage?.caption ||
+    q.documentMessage?.caption || null;
+  return t ? t.slice(0, QUOTED_MAX) : null;
+}
+
 /**
  * `ownJid` may be a single id or several (phone JID first, then e.g. the LID). The first one is used
  * as the sender of the owner's own messages; all of them count for mention detection.
@@ -122,6 +133,7 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly 
       ts: toSeconds(raw.messageTimestamp) * 1000,
       text, mediaType, mediaCaption,
       quotedId: ctx?.stanzaId ?? null, mentionsOwner, isHistory,
+      ...(ctx?.quotedMessage ? { quotedText: quotedTextOf(ctx) } : {}),
       ...(chatPhoneJid ? { chatPhoneJid } : {}),
     },
   };

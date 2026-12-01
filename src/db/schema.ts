@@ -87,6 +87,18 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE chats ADD COLUMN phone_jid TEXT;
   `,
+  `
+  CREATE TABLE digest_messages (message_id TEXT PRIMARY KEY, digest_id INTEGER NOT NULL);
+  CREATE TABLE digest_entries (
+    digest_id INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    item_id INTEGER,
+    message_id TEXT,
+    chat_id TEXT NOT NULL,
+    line TEXT NOT NULL,
+    PRIMARY KEY (digest_id, n)
+  );
+  `,
 ];
 
 export function openDb(path: string): Db {

@@ -14,6 +14,8 @@ const ProfileObject = z.object({
   paused: z.boolean().default(false),
   timezone: z.string().default('Asia/Kolkata'),
   about: z.string().default(''),
+  persona: z.string().default(''),
+  personaStage: z.enum(['none', 'need_persona', 'confirm', 'groups', 'done']).default('none'),
   people: z.array(z.object({
     name: z.string(), phone: z.string(), label: ContactLabel, notes: z.string().optional(),
   })).default([]),

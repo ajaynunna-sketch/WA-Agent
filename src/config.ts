@@ -4,6 +4,8 @@ export interface Config {
   llmProxyUrl: string;
   modelLarge: string;
   modelSmall: string;
+  /** Model for the understand step and persona expansion (default: modelSmall). */
+  modelUnderstand: string;
   embedModel: string;
   backfillDays: number;
   groupBatchMs: number;
@@ -19,12 +21,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number, got "${v}"`);
     return n;
   };
+  const modelSmall = env.LLM_MODEL_SMALL || 'qwen2.5:3b-instruct-q4_K_M';
   return {
     dataDir: env.DATA_DIR || '/data',
     timezone: env.TZ || 'Asia/Kolkata',
     llmProxyUrl: env.LLM_PROXY_URL || 'http://llm-proxy:8080',
     modelLarge: env.LLM_MODEL_LARGE || 'qwen2.5:7b-instruct-q4_K_M',
-    modelSmall: env.LLM_MODEL_SMALL || 'qwen2.5:3b-instruct-q4_K_M',
+    modelSmall,
+    modelUnderstand: env.LLM_MODEL_UNDERSTAND || modelSmall,
     embedModel: env.EMBED_MODEL || 'nomic-embed-text',
     backfillDays: num('CLASSIFY_BACKFILL_DAYS', 14),
     groupBatchMs: num('GROUP_BATCH_MS', 120000),

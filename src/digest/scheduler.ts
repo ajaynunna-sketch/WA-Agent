@@ -2,18 +2,18 @@ import cron from 'node-cron';
 import type { Db } from '../db/schema.js';
 import type { LlmClient, WaPort } from '../types.js';
 import type { Profile } from '../profile/profile.js';
-import { insertDigest, lastDigest, recordSentByAgent } from '../db/repo.js';
+import { insertDigest, insertDigestEntries, lastDigest, recordDigestMessage, recordSentByAgent } from '../db/repo.js';
 import { buildDigest } from './build.js';
 
-const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
-function windowText(days: number): string {
-  if (days === 1) return 'the last 24 hours';
-  if (days === 7) return 'the last week';
-  return `the last ${days} days`;
+export function windowText(hours: number): string {
+  if (hours === 168) return 'the last week';
+  if (hours >= 48 && hours % 24 === 0) return `the last ${hours / 24} days`;
+  return `the last ${hours} hours`;
 }
 
-export interface DigestWindow { sinceDays?: number }
+export interface DigestWindow { sinceHours?: number }
 export interface DigestScheduler { reschedule(): void; runNow(w?: DigestWindow): Promise<void>; stop(): void }
 
 export function startDigestScheduler(deps: {
@@ -30,13 +30,20 @@ export function startDigestScheduler(deps: {
   async function run(w: DigestWindow = {}): Promise<void> {
     const profile = deps.profile();
     const now = Date.now();
-    const days = w.sinceDays;
-    const start = days ? now - days * DAY_MS : lastDigest(db)?.sentAt ?? now - DAY_MS;
-    const windowLabel = days ? windowText(days) : undefined;
-    const chunks = await buildDigest({ db, llm, profile, now }, { start, end: now }, { catchingUp: deps.isCatchingUp(), windowLabel });
-    for (const c of chunks) recordSentByAgent(db, await wa.sendToSelf(c));
+    const hours = w.sinceHours;
+    const start = hours ? now - hours * HOUR_MS : lastDigest(db)?.sentAt ?? now - 24 * HOUR_MS;
+    const windowLabel = hours ? windowText(hours) : undefined;
+    const { chunks, entries } = await buildDigest({ db, llm, profile, now }, { start, end: now }, { catchingUp: deps.isCatchingUp(), windowLabel });
+    const ids: string[] = [];
+    for (const c of chunks) {
+      const id = await wa.sendToSelf(c);
+      recordSentByAgent(db, id);
+      ids.push(id);
+    }
     const content = chunks.join('\n');
-    insertDigest(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content });
+    const digestId = insertDigest(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content });
+    insertDigestEntries(db, digestId, entries);
+    for (const id of ids) recordDigestMessage(db, id, digestId);
     deps.onSent?.(content);
   }
   const serialised = (w?: DigestWindow): Promise<void> => {

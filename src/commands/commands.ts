@@ -19,13 +19,13 @@ export const PARSER_CONTEXT_MAX = 2000;
 
 /**
  * At most `max` chars of the last agent message. A long digest keeps its headings and item lines
- * ("• ...") first, so a correction can still name an item from the start of a multi-part digest.
+ * ("• ..." or "1. ...") first, so a correction can still name an item from the start of a multi-part digest.
  */
 export function parserContext(text: string, max = PARSER_CONTEXT_MAX): string {
   if (text.length <= max) return text;
   const lines = text.split('\n');
   // Item lines ("• …", "📎 …") and section headings ("📌 *WAITING ON YOU* (2)", or older "*Waiting on you*").
-  const keep = (l: string): boolean => l.startsWith('•') || l.startsWith('📎') || /^\S{0,3}\s?\*[^*]+\*( \(\d+\))?$/u.test(l.trim());
+  const keep = (l: string): boolean => l.startsWith('•') || l.startsWith('📎') || /^\d+\. /.test(l) || /^\S{0,3}\s?\*[^*]+\*( \(\d+\))?$/u.test(l.trim());
   const important = lines.filter(keep).join('\n');
   if (!important) return text.slice(0, max);
   if (important.length >= max) return important.slice(0, max);
@@ -91,7 +91,7 @@ export interface CommandDeps {
   profilePath: string;
   getProfile: () => Profile;
   setProfile: (p: Profile) => void;
-  runDigestNow: (w: { sinceDays?: number }) => Promise<void>;
+  runDigestNow: (w: { sinceHours?: number }) => Promise<void>;
   onDigestSettingsChanged: () => void;
 }
 
@@ -416,7 +416,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     }
 
     case 'digest_now':
-      await deps.runDigestNow(cmd.sinceDays ? { sinceDays: cmd.sinceDays } : {});
+      await deps.runDigestNow(cmd.sinceDays ? { sinceHours: cmd.sinceDays * 24 } : {});
       return ''; // the digest itself is the reply (and stays the last agent message for corrections)
     case 'pause':
       commit(deps, { ...p, paused: true });

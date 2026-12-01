@@ -68,6 +68,17 @@ describe('normalize', () => {
     expect(m.mentionsOwner).toBe(true);
     expect(m.text).toContain('please check');
   });
+  it('quotedText is taken from contextInfo.quotedMessage', () => {
+    expect(msgOf('extended-quote-mention').quotedText).toBe('digest text');
+    expect(msgOf('quote-other').quotedText ?? null).toBeNull();
+    const raw = fx('extended-quote-mention');
+    raw.message!.extendedTextMessage!.contextInfo!.quotedMessage = { extendedTextMessage: { text: 'x'.repeat(5000) } };
+    const e = normalize(raw, OWN, false);
+    expect(e.kind === 'message' && e.msg.quotedText?.length).toBe(4000);
+    raw.message!.extendedTextMessage!.contextInfo!.quotedMessage = { imageMessage: { caption: 'a photo' } };
+    const e2 = normalize(raw, OWN, false);
+    expect(e2.kind === 'message' && e2.msg.quotedText).toBe('a photo');
+  });
   it('reply to owner message counts as mention (device suffix ignored)', () => {
     const raw = fx('quote-other');
     raw.message!.extendedTextMessage!.contextInfo!.participant = '910000000000@s.whatsapp.net';

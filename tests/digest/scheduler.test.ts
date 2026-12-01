@@ -13,8 +13,8 @@ vi.mock('node-cron', () => ({
 
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema } from '../../src/profile/profile.js';
-import { isSentByAgent, lastDigest, upsertMessage, upsertChat } from '../../src/db/repo.js';
-import { startDigestScheduler } from '../../src/digest/scheduler.js';
+import { digestEntries, digestIdForMessage, insertItem, isSentByAgent, lastDigest, upsertMessage, upsertChat } from '../../src/db/repo.js';
+import { startDigestScheduler, windowText } from '../../src/digest/scheduler.js';
 import { FakeLlm, FakeWa, makeMsg } from '../fakes.js';
 
 function setup(over: Record<string, unknown> = {}) {
@@ -101,10 +101,39 @@ describe('scheduler', () => {
     upsertChat(db, { id: '919000000001@s.whatsapp.net', type: 'individual', name: 'Bob' });
     upsertMessage(db, makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' }));
     const before = Date.now();
-    await s.runNow({ sinceDays: 2 });
+    await s.runNow({ sinceHours: 48 });
     const d = lastDigest(db)!;
     expect(d.periodEnd - d.periodStart).toBeGreaterThanOrEqual(2 * 24 * 3_600_000 - 5);
     expect(d.periodStart).toBeLessThanOrEqual(before - 2 * 24 * 3_600_000 + 5);
     expect(wa.sent.join('\n')).toContain('Digest for the last 2 days');
   });
+
+  it('runNow records chunk ids and entries', async () => {
+    const { s, db, llm } = setup();
+    const m = makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' });
+    upsertChat(db, { id: m.chatId, type: 'individual', name: 'Bob' });
+    upsertMessage(db, m);
+    insertItem(db, { chatId: m.chatId, sourceMessageId: m.id, kind: 'lead', summary: 'send quote', openedAt: m.ts });
+    llm.queueText('• x');
+    await s.runNow();
+    const d = lastDigest(db)!;
+    expect(digestIdForMessage(db, 'sent-1')).toBe(d.id);
+    const es = digestEntries(db, d.id);
+    expect(es.length).toBeGreaterThan(0);
+    expect(es[0]!.n).toBe(1);
+  });
+
+  it('window in hours', async () => {
+    const { s, wa, db, llm } = setup({ trial: false });
+    llm.queueText('• x');
+    upsertChat(db, { id: '919000000001@s.whatsapp.net', type: 'individual', name: 'Bob' });
+    upsertMessage(db, makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' }));
+    await s.runNow({ sinceHours: 6 });
+    const d = lastDigest(db)!;
+    expect(Math.abs(d.periodEnd - d.periodStart - 6 * 3_600_000)).toBeLessThan(50);
+    expect(wa.sent.join('\n')).toContain('📅 *Digest for the last 6 hours*');
+  });
+
+  it.each([[6, 'the last 6 hours'], [24, 'the last 24 hours'], [48, 'the last 2 days'], [168, 'the last week'], [30, 'the last 30 hours']])(
+    'windowText(%i)', (h, label) => { expect(windowText(h)).toBe(label); });
 });
