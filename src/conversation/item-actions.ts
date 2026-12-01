@@ -72,23 +72,13 @@ export async function executeItemAction(
     });
   }
 
-  // done / label act on tasks, not files
+  if (verb.kind === 'done') return done(deps, ref, numbers, resolved);
+
+  // label acts on tasks, not files
   if (resolved.some((r) => !r.item)) {
     return resolved.every((r) => r.entry.itemId === null) ? FILE_NOT_TASK : "I can't find one of those items any more.";
   }
   const items = resolved.map((r, i) => ({ n: numbers[i]!, item: r.item! }));
-
-  if (verb.kind === 'done') {
-    const closed = items.filter((x) => x.item.status === 'closed').map((x) => x.n);
-    if (closed.length) return `${list(closed)} ${closed.length === 1 ? 'was' : 'were'} already closed.`;
-    const quoted = items.map((x) => JSON.stringify(clean(x.item.summary, 80))).join(', ');
-    if (now - ref.sentAt > STALE_MS && !ref.quoted) {
-      return stash(deps, now, `close ${items.length === 1 ? 'this item' : `these ${items.length} items`} from an older digest: ${quoted}`, { t: 'close', ids: items.map((x) => x.item.id) });
-    }
-    for (const x of items) closeItem(db, x.item.id, 'command', now);
-    logUndoEntry(deps, now, { reopen: items.map((x) => x.item.id) });
-    return DONE(`closed ${quoted}`);
-  }
 
   // label
   let p = deps.getProfile();
@@ -115,4 +105,41 @@ export async function executeItemAction(
   commit(deps, p);
   const learned = `learned from ${items.length === 1 ? 'that one' : `those ${items.length}`} that it's "${clean(verb.label, 60)}"`;
   return DONE([learned, ...notes].join(', and '));
+}
+
+const wasWere = (ns: number[]): string => (ns.length === 1 ? 'was' : 'were');
+
+/**
+ * Closes the open (or stale) items among `resolved` and explains the rest: already closed, files,
+ * items that no longer exist. One undo entry covers exactly what this message closed.
+ */
+function done(deps: CommandDeps & { now: number }, ref: DigestRef, numbers: number[], resolved: Resolved[]): string {
+  const { db, now } = deps;
+  const files: number[] = [];
+  const missing: number[] = [];
+  const already: number[] = [];
+  const open: { n: number; item: Item }[] = [];
+  resolved.forEach((r, i) => {
+    const n = numbers[i]!;
+    if (r.entry.itemId === null) files.push(n);
+    else if (!r.item) missing.push(n);
+    else if (r.item.status === 'closed') already.push(n);
+    else open.push({ n, item: r.item });
+  });
+  if (open.length === 0 && resolved.length === 1 && files.length === 1) return FILE_NOT_TASK;
+  const notes = [
+    already.length ? `${list(already)} ${wasWere(already)} already closed.` : '',
+    files.length ? `${list(files)} ${files.length === 1 ? 'is a file' : 'are files'}, not a task.` : '',
+    missing.length ? `I can't find ${list(missing)} any more.` : '',
+  ].filter(Boolean).join(' ');
+  if (open.length === 0) return notes;
+
+  const quoted = open.map((x) => JSON.stringify(clean(x.item.summary, 80))).join(', ');
+  if (now - ref.sentAt > STALE_MS && !ref.quoted) {
+    const ask = stash(deps, now, `close ${open.length === 1 ? 'this item' : `these ${open.length} items`} from an older digest: ${quoted}`, { t: 'close', ids: open.map((x) => x.item.id) });
+    return notes ? `${notes}\n${ask}` : ask;
+  }
+  for (const x of open) closeItem(db, x.item.id, 'command', now);
+  logUndoEntry(deps, now, { reopen: open.map((x) => x.item.id) });
+  return notes ? `Done: closed ${quoted}. ${notes} Reply "undo" to revert.` : DONE(`closed ${quoted}`);
 }

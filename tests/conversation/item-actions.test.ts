@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, saveProfile, type Profile } from '../../src/profile/profile.js';
-import { insertDigest, insertDigestEntries, insertItem, listItems, upsertChat, upsertMessage } from '../../src/db/repo.js';
+import { insertDigest, insertDigestEntries, insertItem, listItems, markItemStale, upsertChat, upsertMessage } from '../../src/db/repo.js';
 import { executeCommand, labelAction } from '../../src/commands/commands.js';
 import { executeItemAction } from '../../src/conversation/item-actions.js';
 import { currentDigestRef } from '../../src/conversation/references.js';
@@ -57,6 +57,11 @@ describe('labelAction', () => {
     ['spam', 'lead', 'close'],
     ['junk', 'request', 'close'],
     ['lead', 'request', 'lead'],
+    ['not spam', 'lead', null],
+    ["isn't spam", 'request', null],
+    ["don't ignore this", 'request', null],
+    ['not junk, it is a lead', 'request', 'lead'],
+    ['never irrelevant', 'lead', null],
   ] as const)('%s on a %s', (label, kind, want) => {
     expect(labelAction(label, kind)).toBe(want);
   });
@@ -110,8 +115,34 @@ describe('executeItemAction', () => {
     expect(await executeItemAction(s.deps, s.ref(), [1, 9], { kind: 'done' })).toBe('That digest only has items 1–3.');
     expect(st(s, s.a.id).status).toBe('open');
     await executeItemAction(s.deps, s.ref(), [2], { kind: 'done' });
-    expect(await executeItemAction(s.deps, s.ref(), [1, 2], { kind: 'done' })).toBe('2 was already closed.');
+    expect(await executeItemAction(s.deps, s.ref(), [2], { kind: 'done' })).toBe('2 was already closed.');
+  });
+  it('batch done closes the open ones and mentions the rest; one undo reopens only those', async () => {
+    const s = setup();
+    await executeItemAction(s.deps, s.ref(), [2], { kind: 'done' });
+    const r = await executeItemAction(s.deps, s.ref(), [1, 2, 3], { kind: 'done' });
+    expect(r).toContain('closed "wants the quote"');
+    expect(r).toContain('2 was already closed.');
+    expect(r).toContain('3 is a file, not a task.');
+    expect(r).toContain('undo');
+    expect(st(s, s.a.id).status).toBe('closed');
+    expect(await executeCommand(s.deps, { type: 'undo' }, NOW + 1)).toBe('Undone.');
     expect(st(s, s.a.id).status).toBe('open');
+    // the item closed by the earlier message stays closed: only one undo entry per message
+    expect(st(s, s.b.id).status).toBe('closed');
+  });
+  it('batch done with nothing open left only explains', async () => {
+    const s = setup();
+    await executeItemAction(s.deps, s.ref(), [1], { kind: 'done' });
+    expect(await executeItemAction(s.deps, s.ref(), [1, 3], { kind: 'done' })).toBe('1 was already closed. 3 is a file, not a task.');
+  });
+  it('confirming a close from an old digest also closes a stale item', async () => {
+    const s = setup(NOW - 25 * 3_600_000);
+    markItemStale(s.db, s.a.id, NOW - 1000);
+    const r = await executeItemAction(s.deps, s.ref(), [1], { kind: 'done' });
+    expect(r).toMatch(/Reply "yes"/);
+    expect(await executeCommand(s.deps, { type: 'confirm' }, NOW + 1)).toMatch(/^Done/);
+    expect(st(s, s.a.id).status).toBe('closed');
   });
   it('done and label on a media entry explain it is a file', async () => {
     const s = setup();

@@ -200,15 +200,22 @@ const NEGATED = (k: ItemKind): RegExp =>
   new RegExp(String.raw`\b(?:not|no|isn'?t|aren'?t|wasn'?t|never)\s+(?:an?\s+|the\s+|really\s+|actually\s+)?(?:${KIND_WORDS[k]})\b`, 'g');
 const POSITIVE = (k: ItemKind): RegExp => new RegExp(String.raw`\b(?:${KIND_WORDS[k]})\b`);
 
+const DISMISS = /\b(?:spam|ignore|ignored|junk|irrelevant)\b/;
+const NEGATED_DISMISS = new RegExp(
+  String.raw`\b(?:not|no|isn'?t|aren'?t|wasn'?t|never|don'?t|do not|doesn'?t|does not)\s+(?:an?\s+|the\s+|really\s+|actually\s+)?(?:spam|ignore|ignored|junk|irrelevant)\b`,
+  'g',
+);
+
 /**
  * What an owner's label means for an item of `targetKind`: a kind named positively relabels it
  * ("isn't a request, it's a lead" → lead); spam/ignore/junk/irrelevant, or a negation of the item's
- * own kind ("not a lead" on a lead), closes it; anything else ("urgent", "not urgent", "not a lead"
+ * own kind ("not a lead" on a lead), closes it; a negated dismissal ("not spam", "don't ignore this") never does; anything else ("urgent", "not urgent", "not a lead"
  * on a request) is learned only (null).
  */
 export function labelAction(label: string, targetKind: ItemKind): ItemKind | 'close' | null {
-  const l = label.toLowerCase().replace(/[‘’]/g, "'");
-  if (/\b(?:spam|ignore|junk|irrelevant)\b/.test(l)) return 'close';
+  // "not spam", "don't ignore this": a negated dismissal is learned only, never a close.
+  const l = label.toLowerCase().replace(/[‘’]/g, "'").replace(NEGATED_DISMISS, ' ');
+  if (DISMISS.test(l)) return 'close';
   const rest = KINDS.reduce((acc, k) => acc.replace(NEGATED(k), ' '), l);
   const positive = KINDS.filter((k) => POSITIVE(k).test(rest));
   if (positive.length) return positive.includes(targetKind) ? targetKind : positive[0]!;
@@ -522,7 +529,8 @@ function confirm(deps: CommandDeps, now: number): string {
       break;
     }
     case 'close': {
-      const open = listItems(db, { status: 'open', chatIds: undefined }).filter((i) => op.ids.includes(i.id));
+      // Open or gone stale: a stale item is still not done, so a confirmed close closes it too.
+      const open = listItems(db).filter((i) => op.ids.includes(i.id) && i.status !== 'closed');
       if (open.length === 0) return NOOP;
       for (const i of open) closeItem(db, i.id, 'command', now);
       log({ reopen: open.map((i) => i.id) });
