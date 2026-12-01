@@ -130,7 +130,12 @@ export type UndoOp =
   | { k: 'digest'; times: string[]; maxLength: 'short' | 'medium' | 'long' }
   | { k: 'trackedGroup'; jid: string; prev: Profile['trackedGroups'][number] | null }
   | { k: 'trial'; prev: boolean }
-  /** Reverses a persona merge: restores the previous persona-derived fields, rules and people. */
+  /**
+   * Reverses a persona merge: restores the previous persona-derived fields, rules and people. It puts back
+   * about/definitions/digest/persona as whole fields, which assumes undo is LIFO (one step per owner
+   * message, newest first) so no later change to those fields is still in place when it runs; a later
+   * change that is not undoable (e.g. a hand edit of profile.yaml) to those fields would be overwritten.
+   */
   | {
     k: 'persona'; about: string; definitions: Profile['definitions']; digest: Profile['digest']; persona: string;
     rulesAdded: number[]; rulesRemoved: Rule[]; peopleAdded: Person[]; peopleRemoved: Person[];

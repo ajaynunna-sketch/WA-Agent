@@ -21,6 +21,8 @@ const GROUP_QUESTION = 'Which groups should I track (up to 15), and for which cl
 const GROUPS_UNCLEAR = "I couldn't work out which groups you meant — you can track them later with 'list my groups'.";
 const RETRY_PREFIX = "Sorry, I didn't catch that.\n\n";
 const SUMMARY_END = "Tell me anything to change, or say 'looks good'.";
+export const PERSONA_TOO_LONG = "That's more than I can keep in your description — could you send a shorter version, or tell me just what changed?";
+const LONG_NOTE = 'Your description was long; I used the first part.';
 export const PERSONA_MAX = 8000;
 const MAX_RULES = 10;
 const MAX_PEOPLE = 50;
@@ -56,6 +58,12 @@ export function readPersonaFile(path: string): string {
     .filter((l) => !l.trimStart().startsWith('#'))
     .join('\n')
     .trim();
+}
+
+/** Caps a description at PERSONA_MAX before it is expanded, so what is stored is exactly what was expanded. */
+function capPersona(t: string): { persona: string; cut: boolean } {
+  const trimmed = t.trim();
+  return trimmed.length > PERSONA_MAX ? { persona: trimmed.slice(0, PERSONA_MAX).trim(), cut: true } : { persona: trimmed, cut: false };
 }
 
 // ---------- expansion (three focused calls, lenient schemas) ----------
@@ -130,6 +138,12 @@ export async function expandPersona(llm: LlmClient, persona: string): Promise<Pe
     },
     people,
   };
+}
+
+/** True when the expansion found nothing at all (e.g. every call gave unusable output). */
+export function isEmptyPatch(x: PersonaPatch): boolean {
+  return !x.about && !x.lead && !x.urgent && !x.ignore && x.rules.length === 0 && x.people.length === 0
+    && !x.digest.times?.length && !x.digest.maxLength && !x.digest.tone;
 }
 
 // ---------- applying ----------
@@ -258,10 +272,16 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
   };
   const commit = (p: Profile): void => { saveProfile(profilePath, p); deps.setProfile(p); };
 
-  async function expandAndConfirm(persona: string, prefix = ''): Promise<'continue'> {
+  /** Expands `raw` (capped first) and sends the summary. `correction`: an empty expansion changes nothing. */
+  async function expandAndConfirm(raw: string, prefix = '', correction = false): Promise<'continue'> {
+    const { persona, cut } = capPersona(raw);
     const patch = await expandPersona(llm, persona);
+    if (correction && isEmptyPatch(patch)) {
+      await send(RETRY_PREFIX + personaSummary(deps.getProfile()));
+      return 'continue';
+    }
     commit({ ...applyPersona(deps.getProfile(), persona, patch), personaStage: 'confirm' });
-    await send(prefix + personaSummary(deps.getProfile()));
+    await send(prefix + (cut ? `${LONG_NOTE}\n\n` : '') + personaSummary(deps.getProfile()));
     return 'continue';
   }
 
@@ -347,7 +367,12 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
               commit({ ...p, personaStage: 'groups' });
               return await askGroups();
             }
-            return await expandAndConfirm([p.persona, `Corrections from the owner: ${t}`].filter(Boolean).join('\n'));
+          {
+            const combined = [p.persona, `Corrections from the owner: ${t}`].filter(Boolean).join('\n');
+            // Never cut a correction off: the newest text would be silently lost.
+            if (combined.length > PERSONA_MAX) { await send(PERSONA_TOO_LONG); return 'continue'; }
+            return await expandAndConfirm(combined, '', true);
+          }
           case 'groups': return await pickGroups(t);
           case 'done': return await finish();
         }
@@ -366,12 +391,29 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
 const samePerson = (a: Person, b: Person): boolean => a.name === b.name && a.phone === b.phone && a.label === b.label;
 
 /**
+ * The text a persona merge starts from. A profile made by the old interview has no persona: its current
+ * fields are written out instead, so expanding base + addition keeps them rather than clobbering them.
+ */
+export function personaBase(p: Profile): string {
+  if (p.persona) return p.persona;
+  return [
+    p.about && `About: ${p.about}`,
+    p.definitions.lead && `What counts as a lead: ${p.definitions.lead}`,
+    p.definitions.urgent && `What counts as urgent: ${p.definitions.urgent}`,
+    p.definitions.ignore && `What to ignore: ${p.definitions.ignore}`,
+    `Digest: times ${p.digest.times.join(', ')}, length ${p.digest.maxLength}`,
+  ].filter(Boolean).join('\n');
+}
+
+/**
  * Merges more self-description into the profile: re-expands persona + text, applies it, logs one undo
  * entry and replies with what changed. Transport errors throw (the caller reports them).
  */
 export async function mergePersona(deps: CommandDeps & { now: number }, addition: string): Promise<string> {
   const before = deps.getProfile();
-  const persona = [before.persona, addition.trim()].filter(Boolean).join('\n');
+  const persona = [personaBase(before), addition.trim()].filter(Boolean).join('\n');
+  // Stored text must be exactly the expanded text, and the newest addition must never be cut off.
+  if (persona.length > PERSONA_MAX) return PERSONA_TOO_LONG;
   const patch = await expandPersona(deps.llm, persona);
   const after = applyPersona(deps.getProfile(), persona, patch);
 

@@ -8,11 +8,13 @@ const words = (s: string): Set<string> => new Set(s.toLowerCase().match(/[\p{L}\
 export function renderProfileContext(p: Profile, opts: { forText?: string; maxExamples?: number } = {}): string {
   const max = opts.maxExamples ?? 8;
   const out: string[] = [];
-  if (p.about) out.push(`About the owner: ${p.about}`);
+  // about, definitions and people come from the owner's (or operator's) free text: quoted like rules.
+  if (p.about) out.push(`About the owner: ${q(p.about)}`);
   const d = p.definitions;
-  out.push(`Definitions:\n- Lead: ${d.lead || '(not set)'}\n- Urgent: ${d.urgent || '(not set)'}\n- Ignore: ${d.ignore || '(not set)'}`);
+  const def = (s: string): string => (s ? q(s) : '(not set)');
+  out.push(`Definitions:\n- Lead: ${def(d.lead)}\n- Urgent: ${def(d.urgent)}\n- Ignore: ${def(d.ignore)}`);
   if (p.people.length) {
-    out.push('People:\n' + p.people.map((x) => `- ${x.name} (${x.label})${x.notes ? `: ${x.notes}` : ''}`).join('\n'));
+    out.push('People:\n' + p.people.map((x) => `- ${q(x.name)} (${x.label})${x.notes ? `: ${q(x.notes)}` : ''}`).join('\n'));
   }
   if (p.trackedGroups.length) {
     out.push('Tracked groups:\n' + p.trackedGroups.map((g) => `- ${g.name} [client: ${g.client}] ${g.purpose}`).join('\n'));

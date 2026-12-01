@@ -7,7 +7,7 @@ import { ProfileSchema, loadProfile, saveProfile, type Profile } from '../../src
 import { getChat, isSentByAgent } from '../../src/db/repo.js';
 import { PRIVACY_LINE, QUESTIONS, createInterview } from '../../src/onboarding/interview.js';
 import {
-  ASK_PERSONA, PERSONA_DONE, PERSONA_MODEL_DOWN, createPersonaOnboarding, isLooksGood, mergePersona, readPersonaFile,
+  ASK_PERSONA, PERSONA_DONE, PERSONA_MAX, PERSONA_MODEL_DOWN, PERSONA_TOO_LONG, createPersonaOnboarding, isLooksGood, mergePersona, readPersonaFile,
 } from '../../src/onboarding/persona.js';
 import { executeCommand } from '../../src/commands/commands.js';
 import { createRouter } from '../../src/wa/router.js';
@@ -187,6 +187,53 @@ describe('persona onboarding', () => {
     expect(s.profile.people).toHaveLength(3);
   });
 
+  it('a persona file over the cap is cut before expanding, and the summary says so', async () => {
+    const long = `${'I run a print shop. '.repeat(500)}TAIL`;
+    expect(long.length).toBeGreaterThan(PERSONA_MAX);
+    const s = setup({}, long);
+    queueExpansion(s.llm);
+    await s.flow.start();
+    const used = long.slice(0, PERSONA_MAX).trim();
+    expect(s.llm.calls[0]!.user).toContain(JSON.stringify(used));
+    expect(s.llm.calls[0]!.user).not.toContain('TAIL');
+    expect(s.profile.persona).toBe(used);
+    expect(s.wa.sent[0]).toContain('Your description was long; I used the first part.');
+  });
+
+  it('a self-description over the cap is cut the same way', async () => {
+    const s = setup({ personaStage: 'need_persona' });
+    queueExpansion(s.llm);
+    await s.flow.onAnswer(`${'x '.repeat(5000)}TAIL`);
+    expect(s.profile.persona.length).toBeLessThanOrEqual(PERSONA_MAX);
+    expect(s.profile.persona).not.toContain('TAIL');
+    expect(s.llm.calls[0]!.user).not.toContain('TAIL');
+    expect(s.wa.sent.at(-1)).toContain('Your description was long; I used the first part.');
+  });
+
+  it('a correction that would take the persona over the cap is not applied', async () => {
+    const s = setup({ personaStage: 'confirm', persona: 'p'.repeat(PERSONA_MAX - 10), about: 'Studio' });
+    const before = s.profile;
+    expect(await s.flow.onAnswer('urgent also means payment problems')).toBe('continue');
+    expect(s.wa.sent.at(-1)).toBe(PERSONA_TOO_LONG);
+    expect(PERSONA_TOO_LONG).toBe("That's more than I can keep in your description — could you send a shorter version, or tell me just what changed?");
+    expect(s.llm.calls).toHaveLength(0);
+    expect(s.profile).toEqual(before);
+  });
+
+  it('a correction the model cannot read leaves the profile unchanged', async () => {
+    const s = setup({}, PERSONA);
+    queueExpansion(s.llm);
+    await s.flow.start();
+    const before = s.profile;
+    for (let i = 0; i < 3; i++) s.llm.failNext(new LlmFormatError('bad'));
+    expect(await s.flow.onAnswer('blah blah')).toBe('continue');
+    expect(s.llm.calls).toHaveLength(6);
+    expect(s.profile).toEqual(before);
+    expect(loadProfile(s.profilePath).persona).toBe(PERSONA);
+    expect(s.wa.sent.at(-1)).toMatch(/^Sorry, I didn't catch that\./);
+    expect(s.wa.sent.at(-1)).toContain("Here's how I understand you");
+  });
+
   it('thin persona yields valid profile and asks follow-up', async () => {
     const s = setup({}, 'I take photos.');
     s.llm.failNext(new LlmFormatError('bad output')); // the first (profile) call
@@ -310,6 +357,40 @@ describe('mergePersona', () => {
     expect(s.profile.people).toEqual(before.people);
     expect(onDigestSettingsChanged).toHaveBeenCalledTimes(2);
     expect(await executeCommand(deps, { type: 'undo' }, now + 2000)).toBe('Nothing to undo.');
+  });
+
+  it('an addition that would take the persona over the cap is not applied', async () => {
+    const s = setup({ onboarding: 'done', persona: 'p'.repeat(PERSONA_MAX - 5), about: 'Web studio' });
+    const deps = { ...s.deps, runDigestNow: async () => undefined, onDigestSettingsChanged: vi.fn(), now: 1 };
+    const before = s.profile;
+    expect(await mergePersona(deps, 'Gupta is a client')).toBe(PERSONA_TOO_LONG);
+    expect(s.llm.calls).toHaveLength(0);
+    expect(s.profile).toEqual(before);
+    expect(await executeCommand(deps, { type: 'undo' }, 2)).toBe('Nothing to undo.');
+  });
+
+  it('a profile made by the old interview (no persona) is merged from its current fields, not clobbered', async () => {
+    const s = setup({
+      onboarding: 'done', onboardingStep: 9, about: 'SEO agency owner',
+      definitions: { lead: 'New enquiry', urgent: 'Site down', ignore: 'forwards, good morning messages' },
+      digest: { times: ['09:00'], maxLength: 'short', tone: 'concise and friendly' },
+    });
+    const deps = { ...s.deps, runDigestNow: async () => undefined, onDigestSettingsChanged: vi.fn(), now: 1 };
+    const base = 'About: SEO agency owner\nWhat counts as a lead: New enquiry\nWhat counts as urgent: Site down\nWhat to ignore: forwards, good morning messages\nDigest: times 09:00, length short';
+    s.llm.queueJson({ about: 'SEO agency owner', lead: 'New enquiry', urgent: 'Site down', ignore: 'forwards, good morning messages, the cricket group' });
+    s.llm.queueJson({ rules: [], digest: { times: ['09:00'], maxLength: 'short' } });
+    s.llm.queueJson({ people: [] });
+    const reply = await mergePersona(deps, 'ignore the cricket group');
+    const combined = `${base}\nignore the cricket group`;
+    for (const c of s.llm.calls) expect(c.user).toContain(JSON.stringify(combined));
+    expect(s.profile.persona).toBe(combined);
+    expect(s.profile.definitions).toEqual({ lead: 'New enquiry', urgent: 'Site down', ignore: 'forwards, good morning messages, the cricket group' });
+    expect(s.profile.about).toBe('SEO agency owner');
+    expect(s.profile.digest.times).toEqual(['09:00']);
+    expect(reply).toContain('the cricket group');
+    expect(await executeCommand(deps, { type: 'undo' }, 2)).toBe('Undone.');
+    expect(s.profile.persona).toBe('');
+    expect(s.profile.definitions.ignore).toBe('forwards, good morning messages');
   });
 
   it('says so when nothing changed', async () => {
