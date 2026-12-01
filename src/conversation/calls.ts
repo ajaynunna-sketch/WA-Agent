@@ -11,12 +11,14 @@ import { parseWindow } from './shortcuts.js';
  * The patterns are deliberately narrow: anything that isn't clearly a missed-call question
  * ("who called the meeting?", "did anyone call the plumber") goes to the normal understanding step.
  */
-const WINDOW = String.raw`(?:(?:in|over|during|for|from)\s+)?(?:the\s+)?(?:(?:last|past)\s+\d{1,4}\s+(?:hours?|hrs?|h|days?|d|weeks?|w)|today|yesterday|this\s+morning|this\s+week|since\s+(?:last\s+)?(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)[a-z]*)`;
+const WINDOW = String.raw`(?:(?:in|over|during|for|from)\s+)?(?:the\s+)?(?:(?:last|past)\s+\d{1,4}\s+(?:hours?|hrs?|h|days?|d|weeks?|w)|last\s+week|today|yesterday|this\s+morning|this\s+week|since\s+(?:last\s+)?(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)[a-z]*)`;
 /** After the call words: nothing, punctuation, or a time window — and nothing else. */
-const TAIL = String.raw`(?:\s+${WINDOW})?\s*[?.!]*\s*$`;
+const TAIL = String.raw`(?:,?\s+${WINDOW})?(?:,?\s+(?:please|pls|thanks|thank you|thx))?\s*[?.!]*\s*$`;
 const CALL_QUESTIONS = [
   // "any missed calls (in the last 2 days)?", "missed calls since Monday", "were there any missed calls today"
-  new RegExp(String.raw`^(?:(?:are|were|did|do)\s+(?:there|i|we)\s+(?:have\s+)?)?(?:any\s+)?(?:missed\s+(?:voice\s+|video\s+|group\s+)?calls?)${TAIL}`, 'i'),
+  new RegExp(String.raw`^(?:(?:show|list|check)(?:\s+me)?(?:\s+(?:my|the))?\s+|(?:are|were|did|do)\s+(?:there|i|we)\s+(?:have\s+)?)?(?:any\s+)?(?:missed\s+(?:voice\s+|video\s+|group\s+)?calls?)${TAIL}`, 'i'),
+  // "did I miss any calls (today)?"
+  new RegExp(String.raw`^(?:did|have)\s+(?:i|we)\s+miss(?:ed)?\s+(?:any\s+)?calls?${TAIL}`, 'i'),
   // "who called (me)?", "who has called me today"
   new RegExp(String.raw`^who\s+(?:has\s+|have\s+)?called(?:\s+(?:me|us))?${TAIL}`, 'i'),
   // "did anyone call (me)?", "any calls this morning", "anybody called?"
@@ -31,7 +33,7 @@ export interface CallQuestion { sinceHours: number; label: string }
 
 /** How the window reads after "No missed calls …" / "Missed calls … (n):". */
 function windowLabel(phrase: string): string {
-  if (/^(last|past) /.test(phrase)) return `in the ${phrase}`;
+  if (/^(last|past) /.test(phrase)) return phrase === 'last week' ? 'in the last week' : `in the ${phrase}`;
   const since = /^since (?:last )?([a-z]+)$/.exec(phrase);
   if (since) {
     const day = WEEKDAY_NAMES.find((d) => d.startsWith(since[1]!.slice(0, 3))) ?? since[1]!;

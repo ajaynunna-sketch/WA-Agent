@@ -51,3 +51,13 @@ describe('missedCallsReply', () => {
     expect(dedupeCalls([a, b, c]).map((m) => m.id)).toEqual(['A', 'C']);
   });
 });
+
+describe('more natural missed-call phrasings', () => {
+  it.each([
+    ['show missed calls', 168], ['show me missed calls today', 16], ['list missed calls', 168],
+    ['did I miss any calls today', 16], ['any missed calls last week, thanks', 168],
+    ['any missed calls in the last 2 days please', 48],
+  ])('%s', (text, hours) => {
+    expect(detectCallQuestion(text, ctx)?.sinceHours).toBe(hours);
+  });
+});

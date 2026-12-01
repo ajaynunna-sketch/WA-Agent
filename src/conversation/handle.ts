@@ -44,8 +44,8 @@ const MIN_HOURS = 1;
 // The small model sometimes reads a question with a time window ("did anyone ask about pricing in the
 // last 2 days?") as a digest request. Only overrule it when the message looks like a topical question
 // and doesn't ask for a digest in so many words.
-const DIGEST_WORDS = /\b(digest|summary|summari[sz]e|recap|briefing|catch me up|what(?:'s| is| has been)? new|what (?:did|have) i miss(?:ed)?|missed anything)\b/i;
-const QUESTION_WORDS = /\b(any|anyone|anybody|did|does|do|has|have|who|which|whose|about|ask|asked|asking|is|are|was|were)\b|\?/i;
+const DIGEST_WORDS = /\b(digest|summary|summari[sz]e|recap|briefing|catch me up|what(?:'s| is| has been)? new|anything new|any updates?(?=\s*[?.!]*\s*$)|what happened(?=\s+(?:today|yesterday|this|since|in the|over the|lately|recently)|\s*[?.!]*\s*$)|what (?:did|have) i miss(?:ed)?|did i miss anything|missed anything|send me (?:the )?(?:last|past))/i;
+const QUESTION_WORDS = /\b(any|anyone|anybody|did|does|do|has|have|who|which|whose|about|ask|asked|asking|is|are|was|were)\b/i;
 const looksLikeQuestion = (text: string): boolean => QUESTION_WORDS.test(text) && !DIGEST_WORDS.test(text);
 const MAX_HOURS = 720;
 

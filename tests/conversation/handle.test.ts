@@ -557,3 +557,13 @@ describe('digest guard keeps real digest requests', () => {
     expect(s.deps.runDigestNow).not.toHaveBeenCalled();
   });
 });
+
+describe('digest guard: more digest phrasings', () => {
+  it.each(['can you send me what happened in the last 2 days?', 'anything new?', 'any updates?', 'what happened today?', 'send me last 2 days?'])(
+    '"%s" with a digest reading runs a digest', async (text) => {
+      const s = setup();
+      s.llm.queueJson({ kind: 'digest', items: [], sinceHours: 24, alternatives: [] });
+      expect(await s.say(text)).toBe('');
+      expect(s.deps.runDigestNow).toHaveBeenCalled();
+    });
+});
