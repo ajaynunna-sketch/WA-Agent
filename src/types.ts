@@ -1,5 +1,6 @@
 export type Priority = 'ask' | 'digest' | 'classify' | 'backfill';
-export type MediaType = 'image' | 'video' | 'audio' | 'document' | 'sticker' | null;
+/** 'call' marks a missed-call record (WhatsApp sends these as message stubs). */
+export type MediaType = 'image' | 'video' | 'audio' | 'document' | 'sticker' | 'call' | null;
 export interface NormalizedMessage {
   id: string; chatId: string; chatType: 'individual' | 'group'; chatName: string | null;
   senderJid: string; senderName: string | null; fromMe: boolean; ts: number; // unix ms

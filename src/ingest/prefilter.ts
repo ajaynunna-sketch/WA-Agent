@@ -4,7 +4,7 @@ const ACKS = new Set(['ok', 'okay', 'k', 'thanks', 'thank you', 'thx', '👍', '
 
 /** Cheap gate: is this message worth sending to the model at all? */
 export function shouldClassify(m: NormalizedMessage): boolean {
-  if (m.mediaType === 'sticker') return false;
+  if (m.mediaType === 'sticker' || m.mediaType === 'call') return false;
   const raw = (m.text ?? m.mediaCaption ?? '').trim();
   if (!raw) return false;
   const lowered = raw.toLowerCase();

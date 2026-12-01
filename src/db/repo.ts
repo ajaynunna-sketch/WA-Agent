@@ -393,6 +393,14 @@ export function messagesBetween(
   return rows.map(toMessage);
 }
 
+/** Missed-call records (media_type 'call') in a time range, oldest first. */
+export function listCalls(db: Db, start: number, end: number, limit = 200): NormalizedMessage[] {
+  const rows = db
+    .prepare(`${MESSAGE_SELECT} WHERE m.media_type = 'call' AND m.from_me = 0 AND m.ts >= ? AND m.ts <= ? ORDER BY m.ts LIMIT ?`)
+    .all(start, end, limit) as Row[];
+  return rows.map(toMessage);
+}
+
 // ---------- pending actions & undo log ----------
 
 function insertJsonRow(db: Db, table: 'pending_actions' | 'undo_log', at: number, payload: unknown): number {

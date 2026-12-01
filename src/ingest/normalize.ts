@@ -17,6 +17,11 @@ export type WaEvent =
 const REVOKE = 0;
 const MESSAGE_EDIT = 14;
 const IGNORE: WaEvent = { kind: 'ignore' };
+/** WAMessageStubType CALL_MISSED_VOICE / _VIDEO / _GROUP_VOICE / _GROUP_VIDEO. */
+const MISSED_CALL_TEXT: Record<number, string> = {
+  40: '📞 Missed voice call', 41: '📞 Missed video call',
+  45: '📞 Missed group voice call', 46: '📞 Missed group video call',
+};
 
 /** Strip the device suffix: `91xxx:5@s.whatsapp.net` -> `91xxx@s.whatsapp.net`. */
 export function bareJid(jid: string): string {
@@ -74,6 +79,22 @@ export function normalize(raw: proto.IWebMessageInfo, ownJid: string | readonly 
   const id = key?.id;
   const chatId = key?.remoteJid;
   if (!key || !id || !chatId || chatId === 'status@broadcast') return IGNORE;
+  const callText = raw.message ? undefined : MISSED_CALL_TEXT[raw.messageStubType ?? -1];
+  if (callText) {
+    // Baileys turns an unanswered call into a key-only stub message (Socket/messages-recv.js 'call' handler).
+    const isGroup = chatId.endsWith('@g.us');
+    const sender = bareJid(isGroup ? key.participant ?? chatId : chatId);
+    return {
+      kind: 'message',
+      msg: {
+        id, chatId, chatType: isGroup ? 'group' : 'individual', chatName: null,
+        senderJid: sender, senderName: raw.pushName ?? null, fromMe: !!key.fromMe,
+        ts: toSeconds(raw.messageTimestamp) * 1000,
+        text: callText, mediaType: 'call', mediaCaption: null,
+        quotedId: null, mentionsOwner: false, isHistory,
+      },
+    };
+  }
   const m = unwrap(raw.message);
   if (!m) return IGNORE;
 

@@ -258,3 +258,18 @@ describe('buildDigest with an explicit window ("digest for last 2 days")', () =>
     expect(out).toContain('old report request');
   });
 });
+
+describe('missed calls in the digest', () => {
+  it('lists missed calls in their own section, not in the LLM summary or media lines', async () => {
+    const { db, llm, profile } = setup();
+    msg(db, { id: 'CALL1', chatId: DM, senderJid: DM, text: '📞 Missed voice call', mediaType: 'call', ts: NOW - 2 * H });
+    msg(db, { id: 'CALL2', chatId: OTHER, senderJid: OTHER, text: '📞 Missed video call', mediaType: 'call', ts: NOW - H });
+    const { chunks } = await buildDigest({ db, llm, profile, now: NOW }, period);
+    const out = chunks.join('\n');
+    expect(out).toContain('📞 *MISSED CALLS* (2)');
+    expect(out).toMatch(/• \*Mr Sharma\* — missed voice call at \d\d:\d\d · https:\/\/wa\.me\/919812345678/);
+    expect(out).toContain('missed video call');
+    expect(out).not.toContain('📎');
+    expect(llm.calls).toHaveLength(0);
+  });
+});

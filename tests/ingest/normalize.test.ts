@@ -151,3 +151,18 @@ describe('shouldClassify', () => {
     expect(t(null, { mediaType: 'image', mediaCaption: 'invoice attached, pls check' })).toBe(true));
   it('audio without caption false', () => expect(t(null, { mediaType: 'audio' })).toBe(false));
 });
+
+describe('missed calls', () => {
+  const stub = (type: number, remoteJid = '910000000009@s.whatsapp.net') =>
+    ({ key: { remoteJid, id: 'CALL1', fromMe: false }, messageTimestamp: 1_700_000_000, messageStubType: type }) as unknown as proto.IWebMessageInfo;
+  it.each([
+    [40, '📞 Missed voice call'], [41, '📞 Missed video call'],
+    [45, '📞 Missed group voice call'], [46, '📞 Missed group video call'],
+  ])('stub %i becomes a call message', (type, text) => {
+    const e = normalize(stub(type), OWN, false);
+    expect(e).toMatchObject({ kind: 'message', msg: { id: 'CALL1', text, mediaType: 'call', fromMe: false, senderJid: '910000000009@s.whatsapp.net', ts: 1_700_000_000_000 } });
+  });
+  it('other key-only stubs are still ignored', () => {
+    expect(normalize(stub(20), OWN, false)).toEqual({ kind: 'ignore' });
+  });
+});

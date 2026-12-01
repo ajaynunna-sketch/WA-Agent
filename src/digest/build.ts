@@ -116,10 +116,13 @@ export async function buildDigest(
   const mutedIds = [...new Set([...profile.muted, ...listChats(db).map((c) => c.id).filter(isMuted)])];
   const recent = messagesBetween(db, period.start, period.end, MAX_LLM_MESSAGES * 3, { excludeChatIds: mutedIds })
     .filter((m) => !m.fromMe && !isMuted(m.chatId));
-  const mediaMsgs = recent.filter((m) => m.mediaType && isPriority(m.chatId) && !listedSources.has(m.id));
+  // Missed calls get their own section; they are neither media lines nor LLM input.
+  const calls = recent.filter((m) => m.mediaType === 'call').sort((a, b) => a.ts - b.ts);
+  const callIds = new Set(calls.map((m) => m.id));
+  const mediaMsgs = recent.filter((m) => m.mediaType && m.mediaType !== 'call' && isPriority(m.chatId) && !listedSources.has(m.id));
   const mediaIds = new Set(mediaMsgs.map((m) => m.id));
   const llmMsgs = recent
-    .filter((m) => !listedSources.has(m.id) && !mediaIds.has(m.id))
+    .filter((m) => !listedSources.has(m.id) && !mediaIds.has(m.id) && !callIds.has(m.id))
     .sort((a, b) => b.ts - a.ts)
     .slice(0, MAX_LLM_MESSAGES)
     .sort((a, b) => a.ts - b.ts);
@@ -141,6 +144,13 @@ export async function buildDigest(
     ...shownOther.map(itemLine),
     ...(moreOther > 0 ? [`+${moreOther} more — ask "other requests" to see all`] : []),
   ], otherRequests.length);
+
+  section('📞 *MISSED CALLS*', calls.map((m) => {
+    const c = chatOf(m.chatId);
+    const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null, phoneJid: phoneOf(m.chatId) }, m.ts, profile.timezone);
+    const kind = (m.text ?? '').replace(/^📞\s*Missed\s*/i, 'missed ').toLowerCase() || 'missed call';
+    return `• *${chatLabel(m.chatId, m)}* — ${kind} at ${hhmm(m.ts, profile.timezone)}${link ? ` · ${link}` : ''}`;
+  }), calls.length);
 
   const elseLines: string[] = [];
   if (llmMsgs.length) {

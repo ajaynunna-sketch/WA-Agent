@@ -73,7 +73,7 @@ function localWeekday(now: number, timezone: string): number {
   return WEEKDAY_SHORT.indexOf(w.slice(0, 3));
 }
 
-function parseWindow(s: string, ctx: ShortcutCtx): number | null {
+export function parseWindow(s: string, ctx: ShortcutCtx): number | null {
   s = s.replace(/^(?:for|of|from|over)\s+/, '').replace(/^the\s+/, '');
   const today = () => hoursSinceLocalMidnight(ctx.now, ctx.timezone);
   if (s === 'today' || s === 'this morning' || s === 'since this morning' || s === 'since today') return clamp(today());

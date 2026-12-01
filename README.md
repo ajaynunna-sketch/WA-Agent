@@ -248,6 +248,8 @@ Reply with the number. Say "help" any time to see a short list.
 
 - `what did Sharma say about the invoice?`
 - `has Acme responded on the proposal?`
+- `is anyone asking for a time or an appointment this week?`
+- `any missed calls in the last 2 days?` (answered instantly from your call log; the digest also has a 📞 *Missed calls* section). Only calls missed after this update are recorded.
 - Answers come with a Sources block.
 
 **Act on digest items**

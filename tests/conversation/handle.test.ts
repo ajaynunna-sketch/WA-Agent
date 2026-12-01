@@ -510,3 +510,33 @@ describe('final review fixes', () => {
     expect(s.llm.calls[0]!.system).toContain('It is now Friday, 15 January 2027, 13:30');
   });
 });
+
+describe('missed calls and digest guard', () => {
+  it('"any missed calls in last 2 days" lists calls from the store without any LLM call', async () => {
+    const s = setup();
+    upsertChat(s.db, { id: '919800000001@s.whatsapp.net', type: 'individual', name: 'Gupta' });
+    upsertMessage(s.db, makeMsg({ id: 'C1', chatId: '919800000001@s.whatsapp.net', senderJid: '919800000001@s.whatsapp.net', text: '📞 Missed voice call', mediaType: 'call', ts: NOW - 3_600_000 }));
+    upsertMessage(s.db, makeMsg({ id: 'C2', chatId: PRIYA, senderJid: PRIYA, text: '📞 Missed video call', mediaType: 'call', ts: NOW - 5 * 86_400_000 }));
+    const r = await s.say('Are there any missed calls in last 2 days?');
+    expect(r).toContain('Gupta');
+    expect(r).toContain('missed voice call');
+    expect(r).toContain('wa.me/919800000001');
+    expect(r).not.toContain('video');
+    expect(s.llm.calls).toHaveLength(0);
+    expect(s.deps.runDigestNow).not.toHaveBeenCalled();
+  });
+
+  it('no missed calls says so', async () => {
+    const s = setup();
+    expect(await s.say('any missed calls today?')).toMatch(/^No missed calls/);
+  });
+
+  it('understand saying "digest" for a question without the word digest answers the question instead', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'digest', items: [], sinceHours: 48, alternatives: [] });
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: 2, kinds: [] });
+    s.llm.queueText('Nothing like that [1].');
+    await s.say('did anyone ask about pricing in the last 2 days?');
+    expect(s.deps.runDigestNow).not.toHaveBeenCalled();
+  });
+});

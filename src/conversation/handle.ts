@@ -1,6 +1,7 @@
 // The conversation layer: turns any owner message in the self-chat into one action.
 // Order: pending clarification → shortcut (no LLM) → understand (one small LLM call) → dispatch.
 import type { Db } from '../db/schema.js';
+import { detectCallQuestion, missedCallsReply } from './calls.js';
 import type { NormalizedMessage } from '../types.js';
 import { clearPendingActions, digestEntries, getDigest, isSentByAgent, latestPendingAction } from '../db/repo.js';
 import { answerQuestion } from '../ask/answer.js';
@@ -40,6 +41,7 @@ const ORDINAL_WORDS: Record<string, number> = {
 };
 const HELP_LINE = 'Or say "help" for examples.';
 const MIN_HOURS = 1;
+const DIGEST_WORDS = /\b(digest|summary|summari[sz]e|update|recap|catch me up|what did i miss)\b/i;
 const MAX_HOURS = 720;
 
 /** When the last clarification was asked, per database (for "second clarification in a row"). */
@@ -272,6 +274,8 @@ async function dispatch(turn: Turn): Promise<string> {
   switch (u.kind) {
     case 'items': return itemsByUnderstanding(turn, ref, u);
     case 'digest': {
+      // The small model reads "in the last 2 days" as a digest request; only run one when asked for.
+      if (!DIGEST_WORDS.test(turn.text)) return runAction(turn, { t: 'question', text: turn.text });
       const h = u.sinceHours === undefined ? undefined : Math.min(MAX_HOURS, Math.max(MIN_HOURS, Math.round(u.sinceHours)));
       return runAction(turn, h === undefined ? { t: 'digest' } : { t: 'digest', sinceHours: h });
     }
@@ -346,6 +350,11 @@ async function respond(turn: Turn, pending: Clarification | null): Promise<strin
 
   // 2. Shortcuts: no LLM call.
   if (sc && sc.t !== 'choose') return runAction(turn, sc);
+
+  // 2b. Missed-call questions are answered from the stored call records (no LLM call).
+  const profile = deps.getProfile();
+  const calls = detectCallQuestion(text, { now, timezone: profile.timezone });
+  if (calls) return missedCallsReply(deps.db, profile, now, calls);
 
   // 3–4. Understand, then dispatch.
   return dispatch(turn);
