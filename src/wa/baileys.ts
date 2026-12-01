@@ -8,6 +8,7 @@ import type { Logger } from 'pino';
 import type { Config } from '../config.js';
 import type { WaPort } from '../types.js';
 import type { WaEvent } from '../ingest/normalize.js';
+import { retryAwareLogger } from './retry-logger.js';
 import { GroupNames, handleHistorySet, handleUpsert, ownIdsFrom, type OwnIds } from './events.js';
 
 /**
@@ -191,7 +192,7 @@ export async function createBaileysWa(
   cfg: Config, onEvent: (e: WaEvent) => void, opts: BaileysOptions,
 ): Promise<WaConnectionHandle> {
   const log = opts.logger.child({ module: 'wa' });
-  const baileysLogger = opts.logger.child({ module: 'baileys' }, { level: 'warn' });
+  const baileysLogger = retryAwareLogger(opts.logger.child({ module: 'baileys' })) as unknown as UserFacingSocketConfig['logger'];
   const { state, saveCreds } = await useMultiFileAuthState(join(cfg.dataDir, 'auth'));
   const names = new GroupNames();
   const sentIds = new Set<string>();
