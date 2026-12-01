@@ -41,12 +41,21 @@ const ORDINAL_WORDS: Record<string, number> = {
 };
 const HELP_LINE = 'Or say "help" for examples.';
 const MIN_HOURS = 1;
-// The small model sometimes reads a question with a time window ("did anyone ask about pricing in the
-// last 2 days?") as a digest request. Only overrule it when the message looks like a topical question
-// and doesn't ask for a digest in so many words.
-const DIGEST_WORDS = /\b(digest|summary|summari[sz]e|recap|briefing|catch me up|what(?:'s| is| has been)? new|anything new|any updates?(?=\s*[?.!]*\s*$)|what happened(?=\s+(?:today|yesterday|this|since|in the|over the|lately|recently)|\s*[?.!]*\s*$)|what (?:did|have) i miss(?:ed)?|did i miss anything|missed anything|send me (?:the )?(?:last|past))/i;
-const QUESTION_WORDS = /\b(any|anyone|anybody|did|does|do|has|have|who|which|whose|about|ask|asked|asking|is|are|was|were)\b/i;
-const looksLikeQuestion = (text: string): boolean => QUESTION_WORDS.test(text) && !DIGEST_WORDS.test(text);
+// The small model often labels questions as digest requests ("did anyone ask for an appointment in the
+// last 2 days?"). A digest therefore runs only when the message itself asks for one; everything else is
+// answered as a question. The worst case is a rare digest request answered as a search — "digest" always works.
+const WINDOW_TAIL = String.raw`(?:\s+(?:on|in|over|for|from|since|of)?\s*(?:the\s+)?(?:(?:last|past)\s+\d{1,4}\s+(?:hours?|hrs?|h|days?|d|weeks?|w)|last\s+week|today|yesterday|this\s+(?:morning|week|evening|afternoon)|lately|recently|so\s+far|since\s+[a-z]+))?\s*[?.!]*\s*$`;
+const LEAD = String.raw`^(?:(?:hey|hi|ok|okay|so|please|pls|can\s+you|could\s+you|would\s+you)\s+)*(?:(?:send|give|show|tell)\s+(?:me\s+)?)?(?:the\s+|a\s+|my\s+|quick\s+)*`;
+const DIGEST_ASKS = [
+  /\bdigest\b/i,
+  new RegExp(LEAD + String.raw`(?:what(?:'s|\s+is|\s+has\s+been)\s+new|anything\s+new|any\s+(?:news|updates?)|what\s+happened|what\s+(?:did|have)\s+i\s+miss(?:ed)?|did\s+i\s+miss\s+anything|anything\s+i\s+missed|catch\s+me\s+up(?:\s+on)?|(?:morning\s+|evening\s+)?(?:summary|recap|briefing|update|rundown))` + WINDOW_TAIL, 'i'),
+  // window only: "last 2 days", "send me last 2 days", "today's messages", "give me this week"
+  new RegExp(LEAD + String.raw`(?:(?:last|past)\s+\d{1,4}\s+(?:hours?|hrs?|h|days?|d|weeks?|w)|last\s+week|today|yesterday|this\s+(?:morning|week))(?:'s)?(?:\s+(?:messages|chats|updates|activity))?\s*[?.!]*\s*$`, 'i'),
+];
+export const wantsDigest = (text: string): boolean => {
+  const t = text.trim().replace(/[’]/g, "'").replace(/\s+/g, ' ');
+  return DIGEST_ASKS.some((re) => re.test(t));
+};
 const MAX_HOURS = 720;
 
 /** When the last clarification was asked, per database (for "second clarification in a row"). */
@@ -280,7 +289,7 @@ async function dispatch(turn: Turn): Promise<string> {
     case 'items': return itemsByUnderstanding(turn, ref, u);
     case 'digest': {
       // The small model reads "in the last 2 days" as a digest request; only run one when asked for.
-      if (looksLikeQuestion(turn.text)) return runAction(turn, { t: 'question', text: turn.text });
+      if (!wantsDigest(turn.text)) return runAction(turn, { t: 'question', text: turn.text });
       const h = u.sinceHours === undefined ? undefined : Math.min(MAX_HOURS, Math.max(MIN_HOURS, Math.round(u.sinceHours)));
       return runAction(turn, h === undefined ? { t: 'digest' } : { t: 'digest', sinceHours: h });
     }
