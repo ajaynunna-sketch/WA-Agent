@@ -137,6 +137,9 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     if (e.kind === 'ignore') return;
     if (e.kind === 'message') {
       const own = ownIdsFrom({ id: wa.ownJid, lid: wa.ownLid ?? null });
+      if (!isSelfChat(e.msg.chatId, own) && e.msg.fromMe && e.msg.chatId.endsWith('@lid') && !own.lid) {
+        log.warn('message from you in a LID-addressed chat, but your own LID is unknown; if this was your self-chat it was not answered');
+      }
       if (isSelfChat(e.msg.chatId, own)) {
         // Self-chat goes to the router only: never stored, never classified. Synced history is never
         // answered; offline-queue deliveries (typed while we were down) are, if under an hour old.

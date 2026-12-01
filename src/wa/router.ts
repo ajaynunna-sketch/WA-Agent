@@ -79,7 +79,9 @@ export function createRouter(deps: RouterDeps): Router {
     try {
       if (deps.getProfile().onboarding === 'pending') {
         await startOnce(); // the first question always goes out before any answer is handled
-        await deps.interview.onAnswer(text);
+        log.info({ id: m.id, step: deps.getProfile().onboardingStep }, 'onboarding answer received');
+        const result = await deps.interview.onAnswer(text);
+        log.info({ id: m.id, step: deps.getProfile().onboardingStep, result }, 'onboarding answer handled');
         return;
       }
       const last = deps.lastAgentMessage ? deps.lastAgentMessage() : lastSent;

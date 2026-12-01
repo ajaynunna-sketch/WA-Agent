@@ -251,7 +251,7 @@ export async function createBaileysWa(
         if (own && own.jid !== ids.jid) log.error('connected account differs from the first one; sends are blocked');
         own ??= ids;
         if (!own.lid && ids.lid && ids.jid === own.jid) own.lid = ids.lid;
-        log.info('connected');
+        log.info({ selfChatIds: own.lid ? 'phone+lid' : 'phone-only' }, 'connected');
         void refreshGroups(s);
         resolveOpen(own);
       }
