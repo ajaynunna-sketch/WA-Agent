@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { DisconnectReason } from '@whiskeysockets/baileys';
-import { SentMessageCache, disconnectAction, nextBackoff, selfPort, socketOptions } from '../../src/wa/baileys.js';
+import { SentMessageCache, disconnectAction, nextBackoff, resolveWaVersion, selfPort, socketOptions } from '../../src/wa/baileys.js';
 
 function fakeSock(user: { id: string; lid?: string } | undefined = { id: '910000000000:5@s.whatsapp.net', lid: '123456789:5@lid' }) {
   return {
@@ -118,5 +118,37 @@ describe('socketOptions', () => {
     expect(o.markOnlineOnConnect).toBe(false);
     expect(o.syncFullHistory).toBe(false);
     expect(o.browser?.[1]).toBe('Desktop');
+  });
+});
+
+describe('resolveWaVersion (WhatsApp rejects outdated clients with 405)', () => {
+  const quiet = { warn: vi.fn(), info: vi.fn() };
+
+  it('uses the current WhatsApp Web version when it can be fetched', async () => {
+    const fetcher = vi.fn(async () => ({ version: [2, 3000, 1056653580] as [number, number, number], isLatest: true }));
+    expect(await resolveWaVersion({}, fetcher, quiet)).toEqual([2, 3000, 1056653580]);
+  });
+
+  it('WA_VERSION env overrides the lookup', async () => {
+    const fetcher = vi.fn();
+    expect(await resolveWaVersion({ WA_VERSION: '2.3000.1099999999' }, fetcher, quiet)).toEqual([2, 3000, 1099999999]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the library default (undefined) when the lookup fails', async () => {
+    const fetcher = vi.fn(async () => ({ version: [2, 3000, 1] as [number, number, number], isLatest: false }));
+    expect(await resolveWaVersion({}, fetcher, quiet)).toBeUndefined();
+    const thrower = vi.fn(async () => { throw new Error('offline'); });
+    expect(await resolveWaVersion({}, thrower, quiet)).toBeUndefined();
+  });
+
+  it('ignores a malformed WA_VERSION', async () => {
+    const fetcher = vi.fn(async () => ({ version: [2, 3000, 5] as [number, number, number], isLatest: true }));
+    expect(await resolveWaVersion({ WA_VERSION: 'latest' }, fetcher, quiet)).toEqual([2, 3000, 5]);
+  });
+
+  it('socketOptions passes the version through', () => {
+    expect(socketOptions({} as never, {} as never, undefined, [2, 3000, 7]).version).toEqual([2, 3000, 7]);
+    expect(socketOptions({} as never, {} as never).version).toBeUndefined();
   });
 });

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import makeWASocket, {
-  Browsers, DisconnectReason, generateMessageIDV2, jidNormalizedUser, useMultiFileAuthState,
+  Browsers, DisconnectReason, fetchLatestWaWebVersion, generateMessageIDV2, jidNormalizedUser, useMultiFileAuthState,
   type AuthenticationState, type proto, type UserFacingSocketConfig, type WASocket,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
@@ -86,10 +86,47 @@ export class SentMessageCache {
   get size(): number { return this.map.size; }
 }
 
+export type WaVersion = [number, number, number];
+
+/** WhatsApp answers 405 ("Connection Failure") when the client announces an outdated web version. */
+export const OUTDATED_VERSION_CODE = 405;
+
+type VersionFetcher = (opts: { timeout: number }) => Promise<{ version: WaVersion; isLatest: boolean }>;
+
+/**
+ * Picks the WhatsApp Web version to announce. The version bundled with Baileys goes stale and
+ * WhatsApp then refuses the connection with 405 before any QR code is shown. Order: WA_VERSION env
+ * ("2.3000.1056653580"), then the live version from web.whatsapp.com (a plain GET, no user data),
+ * then undefined (Baileys' bundled default).
+ */
+export async function resolveWaVersion(
+  env: Record<string, string | undefined> = process.env,
+  fetcher: VersionFetcher = fetchLatestWaWebVersion as unknown as VersionFetcher,
+  log: Pick<Logger, 'warn' | 'info'> = console as unknown as Pick<Logger, 'warn' | 'info'>,
+): Promise<WaVersion | undefined> {
+  const forced = env.WA_VERSION?.trim();
+  if (forced) {
+    const parts = forced.split('.').map(Number);
+    if (parts.length === 3 && parts.every((n) => Number.isInteger(n) && n >= 0)) return parts as WaVersion;
+    log.warn({ WA_VERSION: forced }, 'ignoring malformed WA_VERSION (expected like 2.3000.1056653580)');
+  }
+  try {
+    const r = await fetcher({ timeout: 10_000 });
+    if (r.isLatest && Array.isArray(r.version) && r.version.length === 3) {
+      log.info({ version: r.version.join('.') }, 'using current WhatsApp Web version');
+      return r.version;
+    }
+  } catch { /* fall through */ }
+  log.warn('could not look up the current WhatsApp Web version; using the library default');
+  return undefined;
+}
+
 export function socketOptions(
   auth: AuthenticationState, logger: UserFacingSocketConfig['logger'], cache: SentMessageCache = new SentMessageCache(),
+  version?: WaVersion,
 ): UserFacingSocketConfig {
   return {
+    ...(version ? { version } : {}),
     auth,
     logger,
     browser: Browsers.macOS('Desktop'),
@@ -166,6 +203,7 @@ export async function createBaileysWa(
   let everOpened = false;
   let closed = false;
   let retryTimer: NodeJS.Timeout | null = null;
+  let waVersion = await resolveWaVersion(process.env, undefined, log);
   // Credential saves are chained so they never overlap; close() and fatal exits wait for them.
   let credsChain: Promise<void> = Promise.resolve();
   const queueSaveCreds = (): void => {
@@ -196,7 +234,7 @@ export async function createBaileysWa(
   }
 
   function connect(): void {
-    const s = makeWASocket(socketOptions(state, baileysLogger, sentCache));
+    const s = makeWASocket(socketOptions(state, baileysLogger, sentCache, waVersion));
     sock = s;
     s.ev.on('creds.update', queueSaveCreds);
     s.ev.on('connection.update', (u) => {
@@ -225,6 +263,13 @@ export async function createBaileysWa(
         const action = disconnectAction(code, { badSessionStreak, everOpened });
         if (action.kind === 'exit') { closed = true; fatal(action.exitCode, action.message); return; }
         backoff = nextBackoff(backoff);
+        if (code === OUTDATED_VERSION_CODE) {
+          log.warn({ code, retryInMs: backoff }, 'WhatsApp refused this client version; looking up the current one before reconnecting');
+          retryTimer = setTimeout(() => {
+            void resolveWaVersion(process.env, undefined, log).then((v) => { if (v) waVersion = v; }).finally(connect);
+          }, backoff);
+          return;
+        }
         log.warn({ code, retryInMs: backoff }, 'connection closed, reconnecting');
         retryTimer = setTimeout(connect, backoff);
       }
