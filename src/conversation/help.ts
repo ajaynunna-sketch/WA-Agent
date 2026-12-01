@@ -1,7 +1,7 @@
 export const HELP_TEXT = [
   "Here's what you can say to me, in plain English:",
   '• Ask about your chats: "what did Sharma say about the invoice?"',
-  '• Get a digest: "digest", "digest for yesterday", "last 2 days", "this week"',
+  '• Get a digest: "digest", "digest for yesterday", "digest last 2 days", "digest this week"',
   '• Act on a digest item by its number: "2" to see it, "1 and 3 are done", "4 is a lead"',
   '• Or describe it: "the Priya one is urgent" — swipe-reply to a digest to ask about it',
   '• Teach me: "Gupta\'s payment messages are always urgent", "I don\'t care about the society group"',

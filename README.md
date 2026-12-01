@@ -20,7 +20,7 @@ Each person gets their own copy, their own folder and their own database. Nothin
 More detail:
 
 - No message leaves the server. There is no cloud AI, no tracking and no outside embedding service.
-- The AI model (Ollama) can only be reached through a small proxy on a private Docker network. No service opens a port to the outside.
+- The AI model (Ollama) can only be reached through a small AI connector (called llm-proxy) on a private Docker network. No service opens a port to the outside.
 - Media (photos, voice notes, files) is never downloaded. Only the type, caption, sender and time are stored.
 - The app never sends a message to anyone except your own "Message yourself" chat.
 - Linked devices on WhatsApp automatically send content-free delivery receipts (not read receipts). That is a WhatsApp behaviour, not something this app adds.
@@ -61,7 +61,7 @@ You will need: a Mac, a phone with WhatsApp, and about 10 GB of free disk space.
 **Option A (easiest): download a ZIP.**
 
 1. Open github.com in your browser and sign in. Open the project page: github.com/ajaynunna-sketch/WA-Agent (it is private, so you must be signed in with an account that has access).
-2. Click the green **Code** button, then **Download ZIP**.
+2. Click the branch menu (it says `main`) and choose `feat/core`. Then click the green **Code** button, then **Download ZIP**.
 3. Open your Downloads folder, double-click the ZIP to unzip it, and move the folder to your home folder. Rename it to `WA-Agent`.
 
 **Option B: GitHub Desktop.** Install GitHub Desktop, sign in, choose File, then Clone repository, find `WA-Agent` and choose `~/WA-Agent` as the folder.
@@ -200,7 +200,7 @@ You can tell the assistant who a person is before it starts. Do this for a frien
 bash scripts/new-person.sh priya Asia/Kolkata
 ```
 
-2. Open `deployments/priya/persona.md` in TextEdit. Write a few plain paragraphs below the grey notes at the top. Save it. Do this **before** the first start.
+2. Open `deployments/priya/persona.md` in TextEdit. Scroll down past the line that says `-->` and write your paragraphs after it. Anything between `<!--` and `-->` is ignored. Save it. Do this **before** the first start.
 3. Start the assistant as in the guides above.
 
 What to put in `persona.md`:
@@ -229,11 +229,11 @@ What the person sees on first start:
 2. They reply "looks good", or tell the assistant what to change.
 3. The assistant lists their groups. They pick which ones to track and for which client.
 
-If there is no `persona.md` (or it only has the grey notes), the assistant asks them to describe themselves in their first message. Then it follows the same steps.
+If there is no `persona.md` (or you wrote nothing after the `-->` line), the assistant asks them to describe themselves in their first message. Then it follows the same steps.
 
 ## Talking to your assistant
 
-Send these in "Message yourself". Use your own words. These are examples. If the assistant is not sure what you mean, it asks "Did you mean 1) ... 2) ...?". Just reply with the number. Say "help" any time to see a short list.
+Send these in "Message yourself". Use your own words. These are examples. If the assistant is not sure what you mean, it asks which one you mean, with numbered options ("Did you mean 1) ... 2) ...?"). Reply with the number. Say "help" any time to see a short list.
 
 **Ask questions**
 
@@ -265,7 +265,7 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 
 - `digest` sends one now, covering everything since the last digest.
 - `digest for today` / `digest for yesterday` / `digest for this week`
-- `last 6 hours` / `last 2 days` (1 hour up to 30 days)
+- `digest last 6 hours` / `digest last 2 days` (1 hour up to 30 days)
 
 **Settings**
 
@@ -312,7 +312,7 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose
 
 Network problems (Wi-Fi changes, the Mac going to sleep, a router restart) do not stop the agent. WhatsApp reports them as a "bad session" error (code 500), but the agent just reconnects, waiting up to a minute between tries. You do not need to re-link for them.
 - **The assistant's messages show "Waiting for this message" on your phone.** Your phone could not decrypt them. This happened with older versions of the agent on accounts WhatsApp has moved to its new "LID" addressing. Update the agent and re-link once, as described in "Upgrade notes" below.
-- **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the llm-proxy or Ollama is not running.
+- **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the AI connector (llm-proxy) or Ollama is not running.
 
 ### Upgrade notes
 
@@ -328,13 +328,13 @@ Then, on the phone, remove the old "Linked device" entry for the assistant (What
 
 ## Updating to a new version
 
-Your chats, login and settings live in `deployments/` and `docker-compose.override.yml`. Do not replace those. Only replace the program files.
+Your chats, login and settings live in `deployments/<your name>` and `docker-compose.override.yml`. You keep those. Everything else is replaced by the new download.
 
-1. Open Docker Desktop. Under Containers, press Stop on the assistant (and the proxy).
+1. Open Docker Desktop. Under Containers, press Stop on the assistant (and `llm-proxy`, the AI connector).
 2. In your browser, open the project page (see step 1 of the Mac guide), choose the `feat/core` branch, then **Code**, then **Download ZIP**. Unzip it.
-3. In your `WA-Agent` folder, replace the `src` folder with the new one.
-4. If they changed, also replace `README.md`, the `scripts` folder and `deployments/_template`.
-5. **Never** replace `deployments/<name>` (for example `deployments/owner`) or `docker-compose.override.yml`.
+3. Open Finder. Move your old `WA-Agent` folder aside and rename it `WA-Agent-old`.
+4. Double-click the new ZIP so it unzips. Move the new folder to your home folder and rename it `WA-Agent`.
+5. Copy these two things from `WA-Agent-old` into the new `WA-Agent`, so they replace nothing new: the `deployments/<your name>` folder (for example `deployments/owner`) and the file `docker-compose.override.yml`. Everything else comes from the new download. Keep `WA-Agent-old` until you have checked that it works.
 6. Open Terminal, go to the folder, and rebuild:
 
 ```bash
@@ -382,7 +382,7 @@ For developers. You need Node 22 and Ollama running on your machine.
 npm ci
 ```
 
-Terminal 1, the proxy (it talks to the local Ollama at `http://localhost:11434` by setting `OLLAMA_URL`):
+Terminal 1, the AI connector (llm-proxy; it talks to the local Ollama at `http://localhost:11434` by setting `OLLAMA_URL`):
 
 ```bash
 OLLAMA_URL=http://localhost:11434 PORT=11435 npm run proxy
@@ -420,7 +420,7 @@ ollama run qwen2.5:3b-instruct-q4_K_M "Say hello"
 ollama list
 ```
 
-  You should see the three models. (On a VPS: `docker compose exec ollama ollama list`.) A test message through the proxy returns text, for example a reply to "digest" or a question.
+  You should see the three models. (On a VPS: `docker compose exec ollama ollama list`.) A test message through the AI connector returns text, for example a reply to "digest" or a question.
 - [ ] Added yourself with `bash scripts/new-person.sh owner Asia/Kolkata`, started `agent-owner`, saw the QR code and linked it.
 - [ ] The summary ("Here's how I understand you") arrived in "Message yourself". If you wrote a `persona.md`, it matches that file. You said "looks good" and tracked at least 2 client groups.
 - [ ] A test contact sent "Can you share the SEO report?" in a tracked group. Within about 3 minutes, "digest" lists it under *Waiting on you*.
