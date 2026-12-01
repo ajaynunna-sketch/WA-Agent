@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, saveProfile, type Profile } from '../../src/profile/profile.js';
 import {
-  insertDigest, insertDigestEntries, insertItem, listItems, recordDigestMessage, recordSentByAgent, upsertChat, upsertMessage,
+  insertDigest, insertDigestEntries, insertItem, listItems, recordDigestMessage, recordSentByAgent, setItemKind, upsertChat, upsertMessage,
 } from '../../src/db/repo.js';
 import { NO_NUMBERS_REPLY, handleOwnerMessage, type ConversationDeps } from '../../src/conversation/handle.js';
 import { HELP_TEXT } from '../../src/conversation/help.js';
@@ -359,11 +359,12 @@ describe('final review fixes', () => {
   it('a description overrides the model\'s guessed item number', async () => {
     const s = setup();
     digestOf(s, [['*Sharma Traders* — invoice pending', s.b.id], ['*Gupta* — wants a call', s.b.id], ['*Priya* — wants the quote', s.a.id]]);
-    s.item(s.a.id); // Priya's item is a request
-    s.llm.queueJson({ kind: 'items', items: [1], verb: 'label', label: 'lead' });
-    await s.say('the Priya one is a lead');
-    expect(s.item(s.a.id).kind).toBe('lead');
-    expect(s.item(s.b.id).kind).toBe('request');
+    setItemKind(s.db, s.a.id, 'lead');
+    setItemKind(s.db, s.b.id, 'lead');
+    s.llm.queueJson({ kind: 'items', items: [1], verb: 'label', label: 'not a lead' });
+    await s.say("the Priya one isn't a lead");
+    expect(s.item(s.a.id).status).toBe('closed'); // item 3, Priya's
+    expect(s.item(s.b.id).status).toBe('open'); // item 1, the model's guess
   });
 
   it('a description matching two entries asks, even when the model named one', async () => {
