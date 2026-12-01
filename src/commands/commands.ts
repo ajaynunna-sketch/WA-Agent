@@ -103,10 +103,11 @@ const groupLists = new WeakMap<Db, Map<number, { id: string; name: string }>>();
 
 export const clean = (s: string, max = 60): string => s.replace(/\s+/g, ' ').trim().slice(0, max);
 const digitsOf = (s: string): string => s.replace(/\D/g, '');
-const jidName = (p: Profile, jid: string): string =>
+export const jidName = (p: Profile, jid: string): string =>
   p.trackedGroups.find((g) => g.jid === jid)?.name
   ?? p.people.find((x) => `${digitsOf(x.phone)}@s.whatsapp.net` === jid)?.name
   ?? jid.split('@')[0]!;
+export const isDigestTime = (t: string): boolean => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 export const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
 const NOOP = "Nothing to change — that's already done.";
 const PLEASE_LIST = 'Please send "list my groups" first.';
@@ -246,7 +247,7 @@ export function commit(deps: CommandDeps, p: Profile): void {
 }
 
 /** Resolves a mute/unmute target to a chat JID, or a reason string. */
-function resolveTarget(deps: CommandDeps, target: string): { jid: string } | { error: string } {
+export function resolveTarget(deps: CommandDeps, target: string): { jid: string } | { error: string } {
   const t = target.trim();
   const ask = `I couldn't tell who "${clean(t, 40)}" is — please clarify with a group number, a phone number or a saved name.`;
   if (/^\d{1,3}$/.test(t)) {
@@ -372,7 +373,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       const maxLength = cmd.maxLength ?? undefined;
       if (times === undefined && maxLength === undefined) return 'What should I change — digest times (HH:mm) or length (short/medium/long)?';
       if (times !== undefined) {
-        if (times.length === 0 || !times.every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t))) {
+        if (times.length === 0 || !times.every(isDigestTime)) {
           return 'Digest times must be in 24-hour HH:mm format, e.g. 08:30.';
         }
       }
