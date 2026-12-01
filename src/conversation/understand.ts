@@ -36,10 +36,12 @@ const UNCLEAR: Understanding = { kind: 'unclear', items: [], alternatives: [] };
 
 /** One small-model call. Bad model output becomes "unclear"; transport errors propagate. */
 export async function understand(
-  llm: LlmClient, profile: Profile, text: string, ctx: { ref: DigestRef | null; quotedText: string | null },
+  llm: LlmClient, profile: Profile, text: string, ctx: { ref: DigestRef | null; quotedText: string | null; now?: number },
 ): Promise<Understanding> {
   const entries = ctx.ref?.entries ?? [];
-  const { system, user } = buildUnderstandPrompt(profile, text, { entries, quotedText: ctx.quotedText });
+  const { system, user } = buildUnderstandPrompt(profile, text, {
+    entries, quotedText: ctx.quotedText, ...(ctx.now !== undefined ? { now: ctx.now } : {}),
+  });
   let raw: z.infer<typeof Raw>;
   try {
     raw = await llm.json({ system, user, schema: Raw, priority: 'ask', size: 'understand' });

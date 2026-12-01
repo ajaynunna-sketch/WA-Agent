@@ -256,11 +256,11 @@ Every item in a digest has a number.
 
 - `2` shows item 2 in full.
 - `1 and 3 are done` closes items 1 and 3.
-- `4 is a lead` / `2 is urgent` / `5 is spam` labels an item.
-- `the Priya one is urgent` works too. Describe the item in your own words.
+- `4 is a lead` / `2 is urgent` / `5 is spam` labels an item. Spam is closed; `5 is not spam` only teaches it.
+- `the Priya one is urgent` works too. Describe the item in your own words. If it can't tell which item you mean, it asks for the number.
 - Swipe-reply to a digest message to ask about that item.
 
-Digests have sections such as *Waiting on you*, *New leads*, *Replies you were expecting*, *Other requests*, *Everything else* and *Gone stale*.
+Digests have sections such as *Waiting on you*, *New leads*, *Replies you were expecting*, *Other requests*, *Everything else* and *Gone stale*. *Other requests* shows the newest few (5, 10 or 20, by digest length); ask `other requests` to see them all.
 
 **Teach it**
 
@@ -269,11 +269,12 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 - `that's not a lead` (it learns, and closes the matching item)
 - `what have you learned` lists your rules (`#4 ...`) and learned examples (`E3 ...`)
 - `forget rule 4` / `forget example 3` (it asks for "yes" first)
+- `here's more about me: …` adds to what it knows about you and your work (undoable)
 
 **Digest periods (hours and days)**
 
 - `digest` sends one now, covering everything since the last digest.
-- `digest for today` / `digest for yesterday` / `digest for this week`
+- `digest for today` / `digest this morning` / `digest for yesterday` / `digest since Monday` / `digest for this week`
 - `digest last 6 hours` / `digest last 2 days` (1 hour up to 30 days)
 
 **Settings**
@@ -281,7 +282,7 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 - `digest at 9am and 7pm`
 - `keep it shorter`
 - `pause` / `resume` (digests stop and start; it still reads and stores messages)
-- `list my groups`, then `track group 3 for Sharma`
+- `list my groups`, then `track group 3 for Sharma` (or `track group 3 for Sharma, website`)
 - `stop tracking 3`, `mute 5` / `unmute 5`
 - `end trial` turns off trial mode (digests say "Trial digest" until you do)
 
@@ -290,6 +291,7 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 - `undo` takes back the last change (within 24 hours).
 - `yes` / `no` answers a question. A question expires after 10 minutes.
 - `help` shows what you can say.
+- `thanks`, `ok` or 👍 needs no answer, so it sends none.
 
 ## If it stops
 

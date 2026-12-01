@@ -207,7 +207,7 @@ describe('app', () => {
   it('a persona message after onboarding is merged into the profile', async () => {
     const s = setup({ profile: { onboarding: 'done', persona: 'I run an SEO agency.' } });
     app = await s.start();
-    s.llm.queueJson({ kind: 'persona' });
+    // "here is more about me" is a shortcut: no understand call, straight to the persona merge
     s.llm.queueJson({ about: 'Runs an SEO agency', lead: '', urgent: 'Clients whose site is down', ignore: '' });
     s.llm.queueJson({ rules: [], digest: {} });
     s.llm.queueJson({ people: [] });

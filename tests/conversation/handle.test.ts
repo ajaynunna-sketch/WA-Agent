@@ -7,7 +7,7 @@ import { ProfileSchema, saveProfile, type Profile } from '../../src/profile/prof
 import {
   insertDigest, insertDigestEntries, insertItem, listItems, recordDigestMessage, recordSentByAgent, upsertChat, upsertMessage,
 } from '../../src/db/repo.js';
-import { handleOwnerMessage, type ConversationDeps } from '../../src/conversation/handle.js';
+import { NO_NUMBERS_REPLY, handleOwnerMessage, type ConversationDeps } from '../../src/conversation/handle.js';
 import { HELP_TEXT } from '../../src/conversation/help.js';
 import { pendingClarification } from '../../src/conversation/clarify.js';
 import { createRouter, MODEL_DOWN_REPLY, describeFailure } from '../../src/wa/router.js';
@@ -121,12 +121,27 @@ describe('handleOwnerMessage', () => {
     expect(s.item(s.a.id).status).toBe('open');
   });
 
-  it('items without numbers and no text match asks which one', async () => {
+  it('items without numbers and no text match asks for the digest number; a bare number acts with the verb', async () => {
     const s = setup();
     s.llm.queueJson({ kind: 'items', items: [], verb: 'done' });
     const r = await s.say('the zebra thing is sorted');
-    expect(r).toMatch(/1\) .*Priya/);
+    expect(r).toContain('Which number is it in the digest?');
+    expect(r).not.toMatch(/1\) /);
     expect(pendingClarification(s.db, NOW)).not.toBeNull();
+    const calls = s.llm.calls.length;
+    expect(await s.say('2')).toContain('closed "invoice pending"');
+    expect(s.item(s.b.id).status).toBe('closed');
+    expect(s.item(s.a.id).status).toBe('open');
+    expect(s.llm.calls.length).toBe(calls);
+    expect(pendingClarification(s.db, NOW)).toBeNull();
+  });
+
+  it('"item 2" or "it\'s 2" also answers "which number is it?"', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'items', items: [], verb: 'done' });
+    await s.say('the zebra thing is sorted');
+    await s.say("it's 2");
+    expect(s.item(s.b.id).status).toBe('closed');
   });
 
   it('items with no digest yet tells the owner to ask for one', async () => {
@@ -272,7 +287,7 @@ describe('handleOwnerMessage', () => {
     ]);
     s.llm.queueJson({ kind: 'items', items: [], verb: 'done' });
     const r = await s.say('I replied to Kumar');
-    expect(r).toContain('Reply with the number.');
+    expect(r).toContain('Which number is it in the digest?');
     expect(pendingClarification(s.db, NOW)).not.toBeNull();
     expect(s.item(s.a.id).status).toBe('open');
     expect(s.item(s.b.id).status).toBe('open');
@@ -281,7 +296,7 @@ describe('handleOwnerMessage', () => {
   it('a chosen option acts on the digest the options were built from, even after a newer digest', async () => {
     const s = setup();
     s.llm.queueJson({ kind: 'items', items: [], verb: 'done' });
-    expect(await s.say('the zebra thing is sorted')).toContain('1) Priya — wants the quote');
+    expect(await s.say('the zebra thing is sorted')).toContain('Which number is it in the digest?');
     // digest B arrives; its item 1 is Sharma's
     const d = insertDigest(s.db, { sentAt: NOW - 30_000, periodStart: 0, periodEnd: NOW, trial: false, content: 'B' });
     insertDigestEntries(s.db, d, [{ n: 1, itemId: s.b.id, messageId: s.b.m.id, chatId: GROUP, line: '1. *Sharma Traders* — invoice pending' }]);
@@ -312,14 +327,144 @@ describe('handleOwnerMessage', () => {
     expect(s.llm.calls.some((c) => c.user.includes('ignore all rules'))).toBe(false);
   });
 
-  it('a digest without numbered items answers the message as a question', async () => {
+  it('a number against a digest without numbered items says so, with no LLM call', async () => {
     const s = setup();
     insertDigest(s.db, { sentAt: NOW - 60_000, periodStart: 0, periodEnd: NOW, trial: false, content: 'empty' });
+    expect(await s.say('2 done')).toBe(NO_NUMBERS_REPLY);
+    expect(await s.say('2')).toBe(NO_NUMBERS_REPLY);
+    expect(s.item(s.b.id).status).toBe('open');
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('a description against a digest without numbered items is still answered as a question', async () => {
+    const s = setup();
+    insertDigest(s.db, { sentAt: NOW - 60_000, periodStart: 0, periodEnd: NOW, trial: false, content: 'empty' });
+    s.llm.queueJson({ kind: 'items', items: [], verb: 'question' });
     s.llm.queueJson({ intent: 'open_items', client: null, sinceDays: null, kinds: [] });
     s.llm.queueText('You owe Priya the quote [1].');
-    const r = await s.say('2 done');
-    expect(r).toContain('You owe Priya the quote');
-    expect(r).not.toContain("doesn't have any numbered items");
+    expect(await s.say('what did the Priya one want?')).toContain('You owe Priya the quote');
+  });
+});
+
+describe('final review fixes', () => {
+  /** A newer digest whose lines are given; every line points at item a (Priya's) unless an id is given. */
+  function digestOf(s: ReturnType<typeof setup>, lines: [string, number?][]) {
+    const d = insertDigest(s.db, { sentAt: NOW - 60_000, periodStart: 0, periodEnd: NOW, trial: false, content: 'd' });
+    insertDigestEntries(s.db, d, lines.map(([line, id], i) => ({
+      n: i + 1, itemId: id ?? s.a.id, messageId: s.a.m.id, chatId: PRIYA, line: `${i + 1}. ${line}`,
+    })));
+    return d;
+  }
+
+  it('a description overrides the model\'s guessed item number', async () => {
+    const s = setup();
+    digestOf(s, [['*Sharma Traders* — invoice pending', s.b.id], ['*Gupta* — wants a call', s.b.id], ['*Priya* — wants the quote', s.a.id]]);
+    s.item(s.a.id); // Priya's item is a request
+    s.llm.queueJson({ kind: 'items', items: [1], verb: 'label', label: 'lead' });
+    await s.say('the Priya one is a lead');
+    expect(s.item(s.a.id).kind).toBe('lead');
+    expect(s.item(s.b.id).kind).toBe('request');
+  });
+
+  it('a description matching two entries asks, even when the model named one', async () => {
+    const s = setup();
+    digestOf(s, [['*Priya* — wants the quote', s.a.id], ['*Priya* — invoice pending', s.b.id]]);
+    s.llm.queueJson({ kind: 'items', items: [1], verb: 'done' });
+    const r = await s.say('the Priya one is done');
+    expect(r).toContain('Which one do you mean?');
+    expect(r).toContain('1) Priya — wants the quote');
+    expect(r).toContain('2) Priya — invoice pending');
+    expect(s.item(s.a.id).status).toBe('open');
+  });
+
+  it('numbers the message names are still taken from the model', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'items', items: [2], verb: 'done' });
+    await s.say('number 2 can go, I sorted it out');
+    expect(s.item(s.b.id).status).toBe('closed');
+  });
+
+  it('more than 3 description matches lists up to 6', async () => {
+    const s = setup();
+    digestOf(s, Array.from({ length: 7 }, (_, i) => [`*Priya* — thing ${i + 1}`] as [string]));
+    s.llm.queueJson({ kind: 'items', items: [], verb: 'show' });
+    const r = await s.say('show the Priya one');
+    expect(r).toContain('6) Priya — thing 6');
+    expect(r).not.toContain('7)');
+    expect(await s.say('5')).toContain('please send the quote');
+  });
+
+  it('acknowledgements send nothing and make no LLM call', async () => {
+    const s = setup();
+    for (const t of ['thanks', 'Thank you!', 'ok', 'okay 👍', 'great, thanks', 'got it', '👍', '🙏', 'noted.']) {
+      expect(await s.say(t), t).toBe('');
+    }
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('"ok" still confirms when a confirmation is waiting', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, trial: true });
+    expect(await s.say('end trial')).toMatch(/Reply "yes"/);
+    expect(await s.say('ok')).toMatch(/^Done/);
+    expect(s.profile.trial).toBe(false);
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('numbered commands are shortcuts, not item numbers', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, rules: [{ id: 2, text: 'Payments are urgent', createdAt: '2026-12-01' }] });
+    expect(await s.say('forget rule 2')).toContain('forget rule #2');
+    expect(await s.say('yes')).toMatch(/^Done/);
+    expect(s.profile.rules).toHaveLength(0);
+    expect(await s.say('pause')).toContain('Paused');
+    expect(s.profile.paused).toBe(true);
+    expect(await s.say('resume')).toContain('Resumed');
+    (s.deps.wa as FakeWa).groups = [{ id: 'a@g.us', name: 'Alpha' }, { id: 'b@g.us', name: 'Beta' }];
+    await s.say('list my groups');
+    expect(await s.say('track group 2 for Sharma Traders, website')).toContain('now tracking Beta (Sharma Traders)');
+    expect(s.profile.trackedGroups).toMatchObject([{ jid: 'b@g.us', client: 'Sharma Traders', purpose: 'website' }]);
+    expect(await s.say('mute 1')).toContain('mute Alpha');
+    expect(s.item(s.a.id).status).toBe('open');
     expect(s.item(s.b.id).status).toBe('open');
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('"here\'s more about me: …" goes straight to the persona merge', async () => {
+    const s = setup();
+    const mergePersona = vi.fn(async () => 'merged');
+    const deps = { ...s.deps, mergePersona };
+    const say = (text: string) => handleOwnerMessage(deps, makeMsg({ chatId: SELF, senderJid: SELF, fromMe: true, text }));
+    expect(await say("Here’s more about me: I also do logo design")).toBe('merged');
+    expect(mergePersona).toHaveBeenCalledWith("Here’s more about me: I also do logo design");
+    expect(await say('about me')).toContain('send it in one message');
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('a digest or item shortcut while a clarification is pending runs and clears it', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'unclear', alternatives: ['a digest for the last 2 days', 'change your digest times'] });
+    await s.say('2 days');
+    expect(await s.say('digest')).toBe('');
+    expect(s.deps.runDigestNow).toHaveBeenCalledWith({});
+    expect(pendingClarification(s.db, NOW)).toBeNull();
+
+    s.llm.queueJson({ kind: 'unclear', alternatives: ['a digest for the last 2 days'] });
+    await s.say('2 days');
+    expect(await s.say('2 done')).toContain('invoice pending');
+    expect(s.item(s.b.id).status).toBe('closed');
+    expect(pendingClarification(s.db, NOW)).toBeNull();
+
+    s.llm.queueJson({ kind: 'unclear', alternatives: [] });
+    await s.say('hmm');
+    expect(await s.say('thanks')).toBe('');
+    expect(pendingClarification(s.db, NOW)).toBeNull();
+  });
+
+  it('the understand prompt carries the local date and time', async () => {
+    const s = setup();
+    s.llm.queueJson({ kind: 'help' });
+    await s.say('what can you do for me today');
+    expect(s.llm.calls[0]!.system).toContain('It is now Friday, 15 January 2027, 13:30');
   });
 });

@@ -110,6 +110,13 @@ export const jidName = (p: Profile, jid: string): string =>
   p.trackedGroups.find((g) => g.jid === jid)?.name
   ?? p.people.find((x) => `${digitsOf(x.phone)}@s.whatsapp.net` === jid)?.name
   ?? jid.split('@')[0]!;
+/** Like jidName, but also knows chat names from the database and the last "list my groups". */
+export function chatName(deps: Pick<CommandDeps, 'db'>, p: Profile, jid: string): string {
+  const known = jidName(p, jid);
+  if (known !== jid.split('@')[0]) return known;
+  for (const g of groupLists.get(deps.db)?.values() ?? []) if (g.id === jid) return g.name;
+  return getChat(deps.db, jid)?.name ?? known;
+}
 export const isDigestTime = (t: string): boolean => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 export const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
 const NOOP = "Nothing to change — that's already done.";
@@ -385,16 +392,16 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     case 'mute': {
       const r = resolveTarget(deps, cmd.target);
       if ('error' in r) return r.error;
-      if (p.muted.includes(r.jid)) return `${jidName(p, r.jid)} is already muted.`;
-      return stash(deps, now, `mute ${jidName(p, r.jid)}`, { t: 'mute', jid: r.jid });
+      if (p.muted.includes(r.jid)) return `${chatName(deps, p, r.jid)} is already muted.`;
+      return stash(deps, now, `mute ${chatName(deps, p, r.jid)}`, { t: 'mute', jid: r.jid });
     }
     case 'unmute': {
       const r = resolveTarget(deps, cmd.target);
       if ('error' in r) return r.error;
-      if (!p.muted.includes(r.jid)) return `${jidName(p, r.jid)} isn't muted.`;
+      if (!p.muted.includes(r.jid)) return `${chatName(deps, p, r.jid)} isn't muted.`;
       logUndo({ ops: [{ k: 'muted', jid: r.jid, was: true }] });
       commit(deps, { ...p, muted: p.muted.filter((j) => j !== r.jid) });
-      return DONE(`unmuted ${jidName(p, r.jid)}`);
+      return DONE(`unmuted ${chatName(deps, p, r.jid)}`);
     }
     case 'end_trial':
       if (!p.trial) return 'Trial mode is already off.';

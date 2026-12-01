@@ -2,12 +2,15 @@
 // Order: pending clarification → shortcut (no LLM) → understand (one small LLM call) → dispatch.
 import type { Db } from '../db/schema.js';
 import type { NormalizedMessage } from '../types.js';
-import { clearPendingActions, digestEntries, getDigest, isSentByAgent } from '../db/repo.js';
+import { clearPendingActions, digestEntries, getDigest, isSentByAgent, latestPendingAction } from '../db/repo.js';
 import { answerQuestion } from '../ask/answer.js';
-import { executeCommand, parseCommand, type Command, type CommandDeps } from '../commands/commands.js';
-import { matchShortcut, type ItemVerb } from './shortcuts.js';
+import { PENDING_TTL_MS, executeCommand, parseCommand, type Command, type CommandDeps } from '../commands/commands.js';
+import { matchShortcut, type ItemVerb, type Shortcut } from './shortcuts.js';
 import { contentWords, currentDigestRef, matchEntriesByText, type DigestRef } from './references.js';
-import { CLARIFY_TTL_MS, askClarification, pendingClarification, resolveChoice, type Clarification, type ClarifyOption } from './clarify.js';
+import {
+  CLARIFY_TTL_MS, askClarification, askItemNumber, pendingClarification, pickedNumber, resolveChoice,
+  type Clarification, type ClarifyOption, type ItemPick,
+} from './clarify.js';
 import { executeItemAction } from './item-actions.js';
 import { understand, type Understanding } from './understand.js';
 import { learnFeedback } from './feedback.js';
@@ -25,6 +28,16 @@ export type ConversationDeps = CommandDeps & {
 };
 
 export const NO_DIGEST_REPLY = 'I haven\'t sent you a digest yet — say "digest" to get one.';
+export const NO_NUMBERS_REPLY = 'That digest doesn\'t have numbered items — say "digest" for a fresh one.';
+export const WHICH_NUMBER = 'I couldn\'t tell which item you mean. Which number is it in the digest?';
+export const PERSONA_PROMPT = 'Go ahead — send it in one message, like "here\'s more about me: I run a bakery and most orders come on WhatsApp".';
+/** More description matches than this are still listed, up to this many. */
+const MAX_MATCH_OPTIONS = 6;
+/** Shortcuts that are clearly a new request: while a clarification is pending they run and replace it. */
+const INTERRUPTS: ReadonlySet<Shortcut['t']> = new Set(['items', 'digest', 'ack', 'command', 'persona']);
+const ORDINAL_WORDS: Record<string, number> = {
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
+};
 const HELP_LINE = 'Or say "help" for examples.';
 const MIN_HOURS = 1;
 const MAX_HOURS = 720;
@@ -54,13 +67,17 @@ const ACTION_WORDS = new Set([
 const plainLine = (line: string): string =>
   line.replace(/^\s*\d+\.\s*/, '').replace(/_\([^)]*\)_\s*$/u, '').replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
 
-function clarify(turn: Turn, question: string, options: ClarifyOption[], extra?: string): string {
+function clarify(
+  turn: Turn, question: string, options: ClarifyOption[], extra?: string, opts: { maxOptions?: number; pick?: ItemPick } = {},
+): string {
   const { db } = turn.deps;
   const prev = lastAsked.get(db);
   const again = turn.wasPending || (prev !== undefined && turn.now - prev <= CLARIFY_TTL_MS);
   lastAsked.set(db, turn.now);
   turn.clarified = true;
-  const parts = [askClarification(db, turn.now, question, options)];
+  const parts = [opts.pick
+    ? askItemNumber(db, turn.now, question, opts.pick)
+    : askClarification(db, turn.now, question, options, opts.maxOptions)];
   if (extra) parts.push(extra);
   if (again) parts.push('', HELP_TEXT);
   return parts.join('\n');
@@ -81,8 +98,9 @@ function fallbackOptions(text: string): ClarifyOption[] {
 /** Turns one of the understand step's guesses into an action, or null when it can't be acted on. */
 function actionForGuess(guess: string, text: string, turn: Turn): OwnerAction | null {
   const profile = turn.deps.getProfile();
-  const sc = matchShortcut(guess, { now: turn.now, timezone: profile.timezone, clarificationPending: false });
-  if (sc && sc.t !== 'choose') return sc;
+  const sc = matchShortcut(guess, { now: turn.now, timezone: profile.timezone, clarificationPending: false, confirmPending: true });
+  if (sc?.t === 'persona') return { t: 'persona', text };
+  if (sc && sc.t !== 'choose' && sc.t !== 'ack') return sc;
   const g = guess.toLowerCase();
   if (/\bhelp\b/.test(g)) return { t: 'help' };
   if (/\b(?:digest|summary)\b/.test(g) && !/\b(?:time|times|length|shorter|longer|setting)\b/.test(g)) {
@@ -143,8 +161,9 @@ function ask(turn: Turn, text: string): Promise<string> {
 
 async function itemAction(turn: Turn, ref: DigestRef | null, numbers: number[], verb: ItemVerb): Promise<string> {
   if (!ref) return NO_DIGEST_REPLY;
-  // A digest without numbered items: treat the message as a question rather than a dead end.
-  if (ref.entries.length === 0) return ask(turn, verb.kind === 'question' ? verb.text : turn.text);
+  // Numbers against a digest from before numbering: say so rather than guess. (A description of an item
+  // is answered as a question instead, in itemsByUnderstanding.)
+  if (ref.entries.length === 0) return NO_NUMBERS_REPLY;
   return executeItemAction({ ...turn.deps, now: turn.now }, ref, numbers, verb);
 }
 
@@ -193,8 +212,11 @@ async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
     case 'feedback': return feedbackAction(turn, action.text);
     case 'setting': return settingAction(turn, action.text);
     case 'persona':
+      if (!action.text.trim()) return PERSONA_PROMPT;
       return deps.mergePersona ? deps.mergePersona(action.text) : feedbackAction(turn, action.text);
     case 'help': return HELP_TEXT;
+    case 'ack': return ''; // "thanks", "👍": nothing to send
+    case 'command': return executeCommand(deps, action.cmd, turn.now);
     case 'confirm': case 'cancel': case 'undo': case 'list_groups': case 'show_learned':
       return commandAction(deps, action.t, turn.now);
   }
@@ -213,27 +235,38 @@ function descriptiveText(text: string, label: string | undefined): string {
   return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !drop.has(w)).join(' ');
 }
 
+/** The item numbers a message names itself: digits ("2", "#2", "2nd") and ordinal words ("the second one"). */
+function namedNumbers(text: string): Set<number> {
+  const t = text.toLowerCase();
+  const out = new Set((t.match(/\d+/g) ?? []).map(Number));
+  for (const w of t.match(/\p{L}+/gu) ?? []) if (ORDINAL_WORDS[w]) out.add(ORDINAL_WORDS[w]!);
+  return out;
+}
+
 async function itemsByUnderstanding(turn: Turn, ref: DigestRef | null, u: Understanding): Promise<string> {
   if (!ref) return NO_DIGEST_REPLY;
   const verb = verbFrom(u, turn.text);
-  if (u.items.length) return itemAction(turn, ref, u.items, verb);
+  // The model's item numbers count only when the message names them; for a description ("the Priya
+  // one") a small model guesses a number, so the description is matched against the digest instead.
+  const named = namedNumbers(turn.text);
+  const numbers = u.items.filter((n) => named.has(n));
+  if (numbers.length) return itemAction(turn, ref, numbers, verb);
   const quoted = quotedEntry(ref, turn.quotedText);
   if (quoted !== null) return itemAction(turn, ref, [quoted], verb);
   if (ref.entries.length === 0) return ask(turn, turn.text);
   const matches = matchEntriesByText(ref, descriptiveText(turn.text, u.label));
   if (matches.length === 1) return itemAction(turn, ref, [matches[0]!.n], verb);
-  const pool = matches.length ? matches : ref.entries;
-  const question = matches.length ? 'Which one do you mean?' : 'I couldn\'t tell which item you mean. Is it one of these?';
-  return clarify(turn, question, pool.map((e) => ({
+  if (matches.length === 0) return clarify(turn, WHICH_NUMBER, [], undefined, { pick: { verb, digestId: ref.digestId } });
+  return clarify(turn, 'Which one do you mean?', matches.map((e) => ({
     label: plainLine(e.line),
     action: { t: 'items', numbers: [e.n], verb, digestId: ref.digestId },
-  })));
+  })), undefined, { maxOptions: MAX_MATCH_OPTIONS });
 }
 
 async function dispatch(turn: Turn): Promise<string> {
   const { deps } = turn;
   const ref = refFor(turn);
-  const u = await understand(deps.llm, deps.getProfile(), turn.text, { ref, quotedText: turn.quotedText });
+  const u = await understand(deps.llm, deps.getProfile(), turn.text, { ref, quotedText: turn.quotedText, now: turn.now });
   switch (u.kind) {
     case 'items': return itemsByUnderstanding(turn, ref, u);
     case 'digest': {
@@ -264,14 +297,30 @@ export async function handleOwnerMessage(deps: ConversationDeps, m: NormalizedMe
   return reply;
 }
 
+/** A yes/no confirmation (not a clarification) is waiting and still fresh. */
+function confirmPending(deps: ConversationDeps, now: number): boolean {
+  const row = latestPendingAction<{ kind?: string }>(deps.db);
+  return !!row && row.payload.kind !== 'clarify' && now - row.createdAt <= PENDING_TTL_MS;
+}
+
 async function respond(turn: Turn, pending: Clarification | null): Promise<string> {
   const { deps, now, text } = turn;
-  const sc = matchShortcut(text, { now, timezone: deps.getProfile().timezone, clarificationPending: pending !== null });
+  const sc = matchShortcut(text, {
+    now, timezone: deps.getProfile().timezone, clarificationPending: pending !== null, confirmPending: confirmPending(deps, now),
+  });
 
-  // 1. An answer to the pending clarification.
-  if (pending) {
+  // 1. An answer to the pending clarification — unless the message is clearly a new request.
+  if (pending && sc && INTERRUPTS.has(sc.t)) {
+    clearPendingActions(deps.db);
+    turn.wasPending = false;
+  } else if (pending) {
     let chosen: OwnerAction | null = null;
-    if (sc?.t === 'choose') {
+    const picked = pending.pick ? (sc?.t === 'choose' ? sc.option : pickedNumber(text)) : null;
+    if (pending.pick && picked !== null) {
+      chosen = { t: 'items', numbers: [picked], verb: pending.pick.verb, digestId: pending.pick.digestId };
+    } else if (pending.pick && (sc?.t === 'confirm' || sc?.t === 'choose')) {
+      return 'Which number is it? Reply with the item\'s number from the digest.';
+    } else if (sc?.t === 'choose') {
       chosen = pending.options[sc.option - 1]?.action ?? null;
       if (!chosen) {
         const n = pending.options.length;
@@ -283,7 +332,7 @@ async function respond(turn: Turn, pending: Clarification | null): Promise<strin
       chosen = pending.options[0]!.action;
     } else if (sc?.t === 'confirm') {
       return 'Which one? Reply with the number of the option you want.';
-    } else {
+    } else if (!pending.pick) {
       chosen = resolveChoice(pending, text);
     }
     if (chosen) {

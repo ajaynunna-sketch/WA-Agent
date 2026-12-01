@@ -1,3 +1,4 @@
+import type { Command } from '../commands/commands.js';
 import type { ItemVerb } from './shortcuts.js';
 
 export type OwnerAction =
@@ -8,4 +9,6 @@ export type OwnerAction =
   | { t: 'setting'; text: string } // parsed with the existing parseCommand
   | { t: 'persona'; text: string }
   | { t: 'help' } | { t: 'confirm' } | { t: 'cancel' } | { t: 'undo' }
-  | { t: 'list_groups' } | { t: 'show_learned' };
+  | { t: 'list_groups' } | { t: 'show_learned' }
+  | { t: 'ack' } // "thanks", "👍": nothing to send
+  | { t: 'command'; cmd: Command }; // a numbered command from a shortcut ("forget rule 2", "mute 4")

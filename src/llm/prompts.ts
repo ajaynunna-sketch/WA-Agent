@@ -186,26 +186,49 @@ export function buildOnboardingPrompt(kind: OnboardingKind, text: string): Promp
 
 const cut = (s: string, max: number): string => (s.length > max ? s.slice(0, max) : s);
 
+/** Whole lines only, as many as fit in `max` characters (a digest entry is never cut in half). */
+export function cutLines(lines: string[], max: number): string {
+  const out: string[] = [];
+  let used = 0;
+  for (const l of lines) {
+    const add = l.length + (out.length ? 1 : 0);
+    if (used + add > max) break;
+    out.push(l);
+    used += add;
+  }
+  return out.join('\n');
+}
+
+/** "Tuesday 1 December 2026, 14:05" in the owner's timezone. */
+export function localNow(now: number, timezone: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(new Date(now)).replace(/ at /, ', ');
+}
+
 export function buildUnderstandPrompt(
-  profile: Profile, text: string, ctx: { entries: { n: number; line: string }[]; quotedText: string | null },
+  profile: Profile, text: string, ctx: { entries: { n: number; line: string }[]; quotedText: string | null; now?: number },
 ): Prompt {
   const entryLines = ctx.entries
-    .map((e) => `${e.n}: ${JSON.stringify(e.line.replace(/^\s*\d+\.\s*/, '').replace(/\s+/g, ' ').trim())}`)
-    .join('\n');
+    .map((e) => `${e.n}: ${JSON.stringify(e.line.replace(/^\s*\d+\.\s*/, '').replace(/\s+/g, ' ').trim())}`);
   const system = [
     "You work out what a business owner means by a short WhatsApp message sent to their assistant.",
+    `It is now ${localNow(ctx.now ?? Date.now(), profile.timezone)} for the owner.`,
     'Reply strictly with JSON and nothing else:',
     '{"kind":"question|items|feedback|setting|persona|digest|help|unclear","items":[numbers],"verb":"show|done|label|question","label":"...","sinceHours":number,"alternatives":["..."]}',
-    '- "items": the message is about numbered entries of the digest below; list their numbers in "items" and the action in "verb" (show, done, label with "label", or question).',
-    '- "question": asks about their chats. "feedback": teaches a preference or a general rule. "setting": changes digest times, length or mutes a chat.',
-    '- "persona": says who the assistant is or how it should talk. "digest": asks for a digest ("sinceHours" = hours back). "help": asks what you can do.',
+    '- "items": the message is about entries of the digest below; the action goes in "verb" (show, done, label with "label", or question). Put numbers in "items" only when the message itself says them ("2 is done"); when it describes the entry ("the Priya one") use "items":[].',
+    '- "question": asks about their chats. "feedback": teaches a preference or a general rule.',
+    '- "setting": changes a setting — digest times or length, mute or unmute a chat, tag a contact (e.g. as a client), track or untrack a group, pause or resume digests, end the trial, or forget a learned rule or example.',
+    '- "persona": the owner describes themselves, their work or their habits ("here\'s more about me: …", or a longer self-description). "digest": asks for a digest ("sinceHours" = hours back). "help": asks what you can do.',
     '- "unclear": cannot tell; put up to 3 short guesses in "alternatives".',
     'Examples:',
-    'Message: "the Priya one is a genuine lead" → {"kind":"items","items":[1],"verb":"label","label":"lead"}',
+    'Message: "the Priya one is a genuine lead" → {"kind":"items","items":[],"verb":"label","label":"lead"}',
+    'Message: "1 and 3 are sorted" → {"kind":"items","items":[1,3],"verb":"done"}',
     'Message: "what did Sharma say about the invoice" → {"kind":"question"}',
     'Message: "Gupta\'s payment messages are always urgent" → {"kind":"feedback"}',
     'Message: "make it shorter" → {"kind":"setting"}',
-    'Message: "you are my assistant Asha, be brief and polite" → {"kind":"persona"}',
+    'Message: "Ravi +91 98765 43210 is a client" → {"kind":"setting"}',
+    'Message: "I run a small bakery, most orders come on WhatsApp and I hate missing them" → {"kind":"persona"}',
     'Message: "send me last 2 days" → {"kind":"digest","sinceHours":48}',
     'Message: "what can you do" → {"kind":"help"}',
     'Message: "hmm" → {"kind":"unclear","alternatives":["show the digest","ask a question"]}',
@@ -215,7 +238,7 @@ export function buildUnderstandPrompt(
   ].join('\n');
   const user = [
     'Digest entries (numbered):',
-    cut(entryLines, 1500) || '(none)',
+    cutLines(entryLines, 1500) || '(none)',
     ...(ctx.quotedText ? [`Quoted message: ${JSON.stringify(cut(ctx.quotedText, 1000))}`] : []),
     `Message: ${JSON.stringify(text)}`,
   ].join('\n');

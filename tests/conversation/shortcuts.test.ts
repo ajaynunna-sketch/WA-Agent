@@ -55,4 +55,50 @@ describe('matchShortcut', () => {
     const n = Date.UTC(2026, 11, 3, 18, 31); // 00:01 IST
     expect(matchShortcut('digest for today', { ...ctx, now: n })).toEqual({ t: 'digest', sinceHours: 1 });
   });
+
+  it('digest since a weekday or this morning', () => {
+    // ctx.now is Thursday 15:30 in Kolkata: today is 16 hours (rounded up) since midnight
+    expect(matchShortcut('digest since Monday', ctx)).toEqual({ t: 'digest', sinceHours: 16 + 72 });
+    expect(matchShortcut('digest since mon', ctx)).toEqual({ t: 'digest', sinceHours: 16 + 72 });
+    expect(matchShortcut('digest since thursday', ctx)).toEqual({ t: 'digest', sinceHours: 16 });
+    expect(matchShortcut('digest since friday', ctx)).toEqual({ t: 'digest', sinceHours: 16 + 144 });
+    expect(matchShortcut('digest this morning', ctx)).toEqual({ t: 'digest', sinceHours: 16 });
+    expect(matchShortcut('digest since this morning', ctx)).toEqual({ t: 'digest', sinceHours: 16 });
+    expect(matchShortcut('digest since sunny', ctx)).toBeNull();
+  });
+  it('acknowledgements', () => {
+    for (const t of ['thanks', 'Thank you!', 'thx', 'great', 'cool', 'nice', 'noted', 'got it', 'ok thanks', 'great, thanks', '👍', '🙏', 'ok', 'okay']) {
+      expect(matchShortcut(t, ctx), t).toEqual({ t: 'ack' });
+    }
+    expect(matchShortcut('ok', { ...ctx, confirmPending: true })).toEqual({ t: 'confirm' });
+    expect(matchShortcut('ok', pend)).toEqual({ t: 'confirm' });
+    expect(matchShortcut('thanks, and what did Sharma say?', ctx)).toBeNull();
+  });
+  it('numbered commands map straight to their Command', () => {
+    const c = (cmd: unknown) => ({ t: 'command', cmd });
+    expect(matchShortcut('forget rule 2', ctx)).toEqual(c({ type: 'forget_rule', id: 2 }));
+    expect(matchShortcut('delete rule #3', ctx)).toEqual(c({ type: 'forget_rule', id: 3 }));
+    expect(matchShortcut('remove example E4', ctx)).toEqual(c({ type: 'forget_example', id: 4 }));
+    expect(matchShortcut('forget example 5', ctx)).toEqual(c({ type: 'forget_example', id: 5 }));
+    expect(matchShortcut('Track group 3 for Sharma Traders, website', ctx))
+      .toEqual(c({ type: 'track_group', index: 3, client: 'Sharma Traders', purpose: 'website' }));
+    expect(matchShortcut('track 3 as Gupta', ctx)).toEqual(c({ type: 'track_group', index: 3, client: 'Gupta', purpose: '' }));
+    expect(matchShortcut('untrack group 3', ctx)).toEqual(c({ type: 'untrack_group', index: 3 }));
+    expect(matchShortcut('stop tracking 3', ctx)).toEqual(c({ type: 'untrack_group', index: 3 }));
+    expect(matchShortcut('mute group 4', ctx)).toEqual(c({ type: 'mute', target: '4' }));
+    expect(matchShortcut('unmute 4', ctx)).toEqual(c({ type: 'unmute', target: '4' }));
+    expect(matchShortcut('pause', ctx)).toEqual(c({ type: 'pause' }));
+    expect(matchShortcut('pause digests', ctx)).toEqual(c({ type: 'pause' }));
+    expect(matchShortcut('resume', ctx)).toEqual(c({ type: 'resume' }));
+    expect(matchShortcut('end trial', ctx)).toEqual(c({ type: 'end_trial' }));
+    // commands are matched even while a clarification is pending
+    expect(matchShortcut('forget rule 2', pend)).toEqual(c({ type: 'forget_rule', id: 2 }));
+  });
+  it('"here\'s more about me" is a persona message', () => {
+    expect(matchShortcut("Here's more about me: I run a bakery", ctx)).toEqual({ t: 'persona', text: "Here's more about me: I run a bakery" });
+    expect(matchShortcut('about me: I run a bakery', ctx)).toEqual({ t: 'persona', text: 'about me: I run a bakery' });
+    expect(matchShortcut('more about me - weekends off', ctx)).toEqual({ t: 'persona', text: 'more about me - weekends off' });
+    expect(matchShortcut("here's more about me", ctx)).toEqual({ t: 'persona', text: '' });
+    expect(matchShortcut('what do you know about me?', ctx)).toBeNull();
+  });
 });

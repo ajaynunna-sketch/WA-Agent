@@ -1,5 +1,6 @@
 // Pure, LLM-free matcher for the owner's most common phrasings. Anything that is
 // a question or a general statement returns null so the understand step handles it.
+import type { Command } from '../commands/commands.js';
 
 export type ItemVerb =
   | { kind: 'show' }
@@ -16,12 +17,20 @@ export type Shortcut =
   | { t: 'list_groups' }
   | { t: 'show_learned' }
   | { t: 'choose'; option: number }
-  | { t: 'items'; numbers: number[]; verb: ItemVerb };
+  | { t: 'items'; numbers: number[]; verb: ItemVerb }
+  /** "thanks", "ok", "👍": nothing to do, nothing to send. */
+  | { t: 'ack' }
+  /** A numbered command ("forget rule 2", "track group 3 for Sharma", "mute 4"), mapped straight to its Command. */
+  | { t: 'command'; cmd: Command }
+  /** "here's more about me: …" — merged into the profile. */
+  | { t: 'persona'; text: string };
 
 export interface ShortcutCtx {
   now: number;
   timezone: string;
   clarificationPending: boolean;
+  /** A yes/no confirmation is waiting: "ok" means yes. Without one (and no clarification), "ok" is an acknowledgement. */
+  confirmPending?: boolean;
 }
 
 const MIN_HOURS = 1;
@@ -55,10 +64,28 @@ function hoursSinceLocalMidnight(now: number, timezone: string): number {
   return Math.ceil(seconds / 3600);
 }
 
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const WEEKDAY_SHORT = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+/** 0 (Sunday) … 6 (Saturday), in the owner's timezone. */
+function localWeekday(now: number, timezone: string): number {
+  const w = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short' }).format(new Date(now)).toLowerCase();
+  return WEEKDAY_SHORT.indexOf(w.slice(0, 3));
+}
+
 function parseWindow(s: string, ctx: ShortcutCtx): number | null {
   s = s.replace(/^(?:for|of|from|over)\s+/, '').replace(/^the\s+/, '');
-  if (s === 'today') return clamp(hoursSinceLocalMidnight(ctx.now, ctx.timezone));
-  if (s === 'yesterday') return clamp(hoursSinceLocalMidnight(ctx.now, ctx.timezone) + 24);
+  const today = () => hoursSinceLocalMidnight(ctx.now, ctx.timezone);
+  if (s === 'today' || s === 'this morning' || s === 'since this morning' || s === 'since today') return clamp(today());
+  if (s === 'yesterday' || s === 'since yesterday') return clamp(today() + 24);
+  const since = /^since\s+(?:last\s+)?(sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)[a-z]*$/.exec(s);
+  if (since) {
+    const target = WEEKDAY_SHORT.indexOf(since[1]!.slice(0, 3));
+    if (target < 0 || !WEEKDAYS[target]!.startsWith(s.replace(/^since\s+(?:last\s+)?/, ''))) return null;
+    // The most recent past occurrence of that weekday (today's weekday = since today 00:00).
+    const back = (localWeekday(ctx.now, ctx.timezone) - target + 7) % 7;
+    return clamp(today() + back * 24);
+  }
   if (s === 'this week' || s === 'weekly' || s === 'week') return 168;
   const m = /^(?:last|past)\s+(\d{1,4})\s+(hours?|hrs?|h|days?|d|weeks?|w)$/.exec(s);
   if (!m) return null;
@@ -78,15 +105,59 @@ const DONE = 'done|handled|finished|sorted|replied|dealt with';
 const LABEL_WORDS = 'lead|urgent|important|spam';
 const ORDINALS: Record<string, number> = { first: 1, second: 2, third: 3 };
 
+const ACK = String.raw`(?:thanks|thank you|thank u|thanks a lot|thank you so much|thanks so much|many thanks|thx|ty|great|cool|nice|noted|got it|ok|okay|perfect|alright|all right)`;
+
+/** "here's more about me: …", "about me: …", "more about me …" → the rest is a self-description. */
+function personaShortcut(text: string): Shortcut | null {
+  const m = /^\s*(?:here(?:'s| is)\s+(?:some\s+)?more\s+about\s+me|more\s+about\s+me|about\s+me)\b\s*[:\-–—,.]?\s*([\s\S]*)$/i
+    .exec(text.replace(/[‘’]/g, "'"));
+  // The whole message is kept (it is stored verbatim with the persona); nothing after the opener → ''.
+  return m ? { t: 'persona', text: m[1]!.trim() ? text.trim() : '' } : null;
+}
+
+/**
+ * Commands that carry a number of their own (a rule, an example, a group from "list my groups"), which
+ * would otherwise be read as digest item numbers. `t` is the normalised text; `raw` keeps the client's casing.
+ */
+function commandShortcut(t: string, raw: string): Shortcut | null {
+  const cmd = (c: Command): Shortcut => ({ t: 'command', cmd: c });
+  let m: RegExpExecArray | null;
+  if ((m = /^(?:forget|remove|delete)\s+(?:the\s+)?rule\s+#?(\d{1,4})$/.exec(t))) return cmd({ type: 'forget_rule', id: Number(m[1]) });
+  if ((m = /^(?:forget|remove|delete)\s+(?:the\s+)?(?:example\s+#?e?|#?e)(\d{1,4})$/.exec(t))) return cmd({ type: 'forget_example', id: Number(m[1]) });
+  if ((m = /^(?:untrack|stop tracking)\s+(?:group\s+)?#?(\d{1,3})$/.exec(t))) return cmd({ type: 'untrack_group', index: Number(m[1]) });
+  if ((m = /^(mute|unmute)\s+(?:group\s+)?#?(\d{1,3})$/.exec(t))) return cmd({ type: m[1] as 'mute' | 'unmute', target: m[2]! });
+  if (/^pause(?: (?:the |my )?digests?)?$/.test(t)) return cmd({ type: 'pause' });
+  if (/^resume(?: (?:the |my )?digests?)?$/.test(t)) return cmd({ type: 'resume' });
+  if (/^end(?: the)? trial(?: mode)?$/.test(t)) return cmd({ type: 'end_trial' });
+  if (/^track\s/.test(t)) {
+    const r = /^\s*track\s+(?:group\s+)?#?(\d{1,3})\s+(?:as|for)\s+(.+?)[\s.!]*$/i.exec(raw.replace(/\s+/g, ' '));
+    if (!r) return null;
+    const [client, ...rest] = r[2]!.split(',');
+    const purpose = rest.join(',').trim();
+    if (!client!.trim()) return null;
+    return cmd({ type: 'track_group', index: Number(r[1]), client: client!.trim(), purpose });
+  }
+  return null;
+}
+
 export function matchShortcut(text: string, ctx: ShortcutCtx): Shortcut | null {
   const t = normalise(text);
-  if (!t) return null;
+  // Nothing left once emoji, punctuation and filler are gone ("👍", "🙏", "!!"): an acknowledgement.
+  if (!t) return text.trim() ? { t: 'ack' } : null;
   let m: RegExpExecArray | null;
 
+  // A bare "ok" says yes only when something is waiting for a yes; otherwise it's just an acknowledgement.
+  if (/^(?:ok|okay)$/.test(t) && !ctx.clarificationPending && !ctx.confirmPending) return { t: 'ack' };
   if (/^(?:yes|yeah|yep|yup|y|ok|okay|sure|confirm|do it|go ahead|yes do it|confirmed)$/.test(t)) return { t: 'confirm' };
   if (/^(?:no|nope|n|cancel|don't|dont|do not|never mind|nevermind|stop)$/.test(t)) return { t: 'cancel' };
   if (/^undo(?: that| it| last)?$/.test(t)) return { t: 'undo' };
   if (/^(?:help|what can you do|what do you do)$/.test(t)) return { t: 'help' };
+  if (new RegExp(`^${ACK}(?:[\\s,&]+(?:and\\s+)?${ACK})*$`).test(t)) return { t: 'ack' };
+
+  const persona = personaShortcut(text);
+  if (persona) return persona;
+  const cmd = commandShortcut(t, text);
+  if (cmd) return cmd;
 
   if (/^(?:list|show)(?: me)?(?: my| the| all)? groups$/.test(t)) return { t: 'list_groups' };
   if (/^(?:what (?:have|did) you (?:learned|learnt|learn)|(?:show|tell)(?: me)? what you(?:'ve| have) (?:learned|learnt))$/.test(t)) return { t: 'show_learned' };
