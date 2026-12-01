@@ -1,7 +1,6 @@
 import type { Db } from '../db/schema.js';
 import type { NormalizedMessage, WaPort } from '../types.js';
 import type { Profile } from '../profile/profile.js';
-import type { Command } from '../commands/commands.js';
 import { claimSelfChatMessage, isSentByAgent, recordSentByAgent } from '../db/repo.js';
 
 export const SORRY_REPLY = 'Sorry, something went wrong handling that. Please try again.';
@@ -27,12 +26,9 @@ export interface RouterDeps {
   db: Db;
   wa: Pick<WaPort, 'sendToSelf'>;
   interview: { start(): Promise<void>; onAnswer(text: string): Promise<'continue' | 'done'> };
-  parseCommand: (text: string, lastAgentMessage: string | null) => Promise<Command>;
-  executeCommand: (cmd: Command) => Promise<string>;
-  answerQuestion: (question: string) => Promise<string>;
+  /** Handles one owner message (onboarding done) and returns the reply; '' means nothing to send. */
+  converse: (m: NormalizedMessage) => Promise<string>;
   getProfile: () => Profile;
-  /** Text of the most recent message the agent sent from anywhere; defaults to the router's own sends. */
-  lastAgentMessage?: () => string | null;
   log?: RouterLog;
 }
 
@@ -54,7 +50,6 @@ const SILENT: RouterLog = { info: noop, debug: noop, error: noop };
 export function createRouter(deps: RouterDeps): Router {
   const { db, wa } = deps;
   const log = deps.log ?? SILENT;
-  let lastSent: string | null = null;
   let started = false;
   // Serialises all self-chat handling so profile writes never race.
   let chain: Promise<void> = Promise.resolve();
@@ -67,7 +62,6 @@ export function createRouter(deps: RouterDeps): Router {
   async function send(text: string): Promise<string> {
     const id = await wa.sendToSelf(text);
     recordSentByAgent(db, id);
-    lastSent = text;
     return id;
   }
 
@@ -95,15 +89,8 @@ export function createRouter(deps: RouterDeps): Router {
         log.info({ id: m.id, step: deps.getProfile().onboardingStep, result }, 'onboarding answer handled');
         return;
       }
-      const last = deps.lastAgentMessage ? deps.lastAgentMessage() : lastSent;
-      const cmd = await deps.parseCommand(text, last);
-      if (cmd.type !== 'not_a_command') {
-        log.info({ id: m.id, command: cmd.type }, 'command');
-        const reply = await deps.executeCommand(cmd);
-        if (reply) await send(reply);
-        return;
-      }
-      await send(await deps.answerQuestion(text));
+      const reply = await deps.converse(m);
+      if (reply) await send(reply);
     } catch (err) {
       log.error({ id: m.id, err }, 'self-chat handling failed');
       try { await send(describeFailure(err)); } catch (e) { log.error({ err: e }, 'could not send apology'); }

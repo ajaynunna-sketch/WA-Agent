@@ -110,7 +110,7 @@ export const jidName = (p: Profile, jid: string): string =>
 export const isDigestTime = (t: string): boolean => /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
 export const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
 const NOOP = "Nothing to change — that's already done.";
-const PLEASE_LIST = 'Please send "list my groups" first.';
+const PLEASE_LIST = 'I need to show you the numbered group list first — say "list my groups".';
 
 type ChatSnap = { id: string; tracked: number; client: string | null; purpose: string | null } | { id: string; absent: true };
 type Person = Profile['people'][number];
@@ -249,7 +249,7 @@ export function commit(deps: CommandDeps, p: Profile): void {
 /** Resolves a mute/unmute target to a chat JID, or a reason string. */
 export function resolveTarget(deps: CommandDeps, target: string): { jid: string } | { error: string } {
   const t = target.trim();
-  const ask = `I couldn't tell who "${clean(t, 40)}" is — please clarify with a group number, a phone number or a saved name.`;
+  const ask = `I couldn't tell who "${clean(t, 40)}" is — try their group number from "list my groups", their phone number, or a name I know.`;
   if (/^\d{1,3}$/.test(t)) {
     const g = groupLists.get(deps.db)?.get(Number(t));
     return g ? { jid: g.id } : { error: PLEASE_LIST };
@@ -285,15 +285,17 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       return '';
 
     case 'confirm': return confirm(deps, now);
-    case 'cancel':
+    case 'cancel': {
+      const pending = latestPendingAction(db);
       clearPendingActions(db);
-      return 'Cancelled.';
+      return pending && now - pending.createdAt <= PENDING_TTL_MS ? 'Okay, cancelled.' : 'Nothing to cancel.';
+    }
     case 'undo': return undo(deps, now);
 
     case 'correction': {
       const excerpt = clean(cmd.excerpt, 500);
       const label = clean(cmd.label);
-      if (!excerpt || !label) return 'I need the text and the correct label to learn from that.';
+      if (!excerpt || !label) return 'Which message should I learn from, and what should I call it? For example: "the Priya one is a lead".';
       const matches = correctionMatches(db, excerpt);
       if (matches.length > 1) {
         const list = matches.slice(0, 5).map((i) => `• ${JSON.stringify(clean(i.summary, 80))}`).join('\n');
@@ -330,7 +332,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     case 'tag': {
       const name = clean(cmd.name);
       const d = digitsOf(cmd.phone);
-      if (!d || !name) return 'I need a phone number and a name to tag someone.';
+      if (!d || !name) return 'Who should I tag? Send their name and phone number, for example "Priya +91 98765 43210 is a client".';
       // Same number with/without country code counts as the same person (>=10 digits suffix match).
       const same = (a: string, b: string): boolean => a === b || (Math.min(a.length, b.length) >= 10 && (a.endsWith(b) || b.endsWith(a)));
       const people = p.people.filter((x) => !same(digitsOf(x.phone), d));
@@ -342,12 +344,12 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
 
     case 'forget_rule': {
       const rule = p.rules.find((r) => r.id === cmd.id);
-      if (!rule) return `There is no rule #${cmd.id}.`;
+      if (!rule) return `I don't have a rule #${cmd.id}. Say "what have you learned" to see them.`;
       return stash(deps, now, `forget rule #${rule.id} (${JSON.stringify(clean(rule.text, 80))})`, { t: 'forget_rule', id: rule.id });
     }
     case 'forget_example': {
       const ex = p.examples.find((e) => e.id === cmd.id);
-      if (!ex) return `There is no example E${cmd.id}.`;
+      if (!ex) return `I don't have an example E${cmd.id}. Say "what have you learned" to see them.`;
       return stash(deps, now, `forget example E${ex.id} (${JSON.stringify(clean(ex.excerpt, 80))} → ${clean(ex.label)})`, { t: 'forget_example', id: ex.id });
     }
     case 'mute': {
@@ -371,10 +373,10 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     case 'set_digest': {
       const times = cmd.times ?? undefined;
       const maxLength = cmd.maxLength ?? undefined;
-      if (times === undefined && maxLength === undefined) return 'What should I change — digest times (HH:mm) or length (short/medium/long)?';
+      if (times === undefined && maxLength === undefined) return 'What would you like to change — when digests arrive (like "digest at 9am and 7pm") or how long they are (short, medium or long)?';
       if (times !== undefined) {
         if (times.length === 0 || !times.every(isDigestTime)) {
-          return 'Digest times must be in 24-hour HH:mm format, e.g. 08:30.';
+          return 'I couldn\'t read those times — try something like "digest at 9am and 7pm".';
         }
       }
       logUndo({ ops: [{ k: 'digest', times: p.digest.times, maxLength: p.digest.maxLength }], digest: true });
@@ -433,7 +435,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
     case 'close_item': {
       const who = clean(cmd.who, 80);
       const r = resolveClient(db, p, who);
-      if ('ambiguous' in r) return `"${who}" matches more than one: ${r.ambiguous.join(', ')}. Please be more specific.`;
+      if ('ambiguous' in r) return `"${who}" matches more than one: ${r.ambiguous.join(', ')}. Which one did you mean?`;
       const items = listItems(db, { status: 'open', chatIds: r.ids });
       if (items.length === 0) return `No open items for ${who}.`;
       if (items.length > 1) return stash(deps, now, `close ${items.length} open items for ${who}`, { t: 'close', ids: items.map((i) => i.id) });
@@ -457,9 +459,9 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
 function confirm(deps: CommandDeps, now: number): string {
   const { db } = deps;
   const newest = latestPendingAction<PendingPayload & { kind?: string }>(db);
-  if (!newest || newest.payload.kind === 'clarify') return 'Nothing to confirm.';
+  if (!newest || newest.payload.kind === 'clarify') return "There's nothing waiting for a yes right now.";
   clearPendingActions(db);
-  if (now - newest.createdAt > PENDING_TTL_MS) return 'That request expired — please ask again.';
+  if (now - newest.createdAt > PENDING_TTL_MS) return 'That was more than 10 minutes ago, so I let it go — just ask again.';
   const { op, description } = newest.payload;
   const p = deps.getProfile();
   const log = (u: UndoPayload): void => { insertUndo(db, now, u); };

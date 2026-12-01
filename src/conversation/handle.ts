@@ -1,0 +1,257 @@
+// The conversation layer: turns any owner message in the self-chat into one action.
+// Order: pending clarification → shortcut (no LLM) → understand (one small LLM call) → dispatch.
+import type { Db } from '../db/schema.js';
+import type { NormalizedMessage } from '../types.js';
+import { clearPendingActions } from '../db/repo.js';
+import { answerQuestion } from '../ask/answer.js';
+import { executeCommand, parseCommand, type Command, type CommandDeps } from '../commands/commands.js';
+import { matchShortcut, type ItemVerb } from './shortcuts.js';
+import { currentDigestRef, matchEntriesByText, type DigestRef } from './references.js';
+import { CLARIFY_TTL_MS, askClarification, pendingClarification, resolveChoice, type ClarifyOption } from './clarify.js';
+import { executeItemAction } from './item-actions.js';
+import { understand, type Understanding } from './understand.js';
+import { learnFeedback } from './feedback.js';
+import { HELP_TEXT } from './help.js';
+import type { OwnerAction } from './types.js';
+
+export type { OwnerAction } from './types.js';
+
+export type ConversationDeps = CommandDeps & {
+  now: () => number;
+  /** Text of the last digest (or agent message) sent, the context for parsing a setting. */
+  lastDigestText: () => string | null;
+  /** Merges a self-description into the profile (persona). Without it, persona text is learned as feedback. */
+  mergePersona?: (text: string) => Promise<string>;
+};
+
+export const NO_DIGEST_REPLY = 'I haven\'t sent you a digest yet — say "digest" to get one.';
+const HELP_LINE = 'Or say "help" for examples.';
+const MIN_HOURS = 1;
+const MAX_HOURS = 720;
+
+/** When the last clarification was asked, per database (for "second clarification in a row"). */
+const lastAsked = new WeakMap<Db, number>();
+
+interface Turn {
+  deps: ConversationDeps;
+  now: number;
+  text: string;
+  quotedId: string | null;
+  quotedText: string | null;
+  /** A clarification was pending when this message arrived. */
+  wasPending: boolean;
+}
+
+const plainLine = (line: string): string =>
+  line.replace(/^\s*\d+\.\s*/, '').replace(/_\([^)]*\)_\s*$/u, '').replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
+
+function clarify(turn: Turn, question: string, options: ClarifyOption[], extra?: string): string {
+  const { db } = turn.deps;
+  const prev = lastAsked.get(db);
+  const again = turn.wasPending || (prev !== undefined && turn.now - prev <= CLARIFY_TTL_MS);
+  lastAsked.set(db, turn.now);
+  const parts = [askClarification(db, turn.now, question, options)];
+  if (extra) parts.push(extra);
+  if (again) parts.push('', HELP_TEXT);
+  return parts.join('\n');
+}
+
+function commandAction(deps: ConversationDeps, type: 'confirm' | 'cancel' | 'undo' | 'list_groups' | 'show_learned', now: number): Promise<string> {
+  return executeCommand(deps, { type } as Command, now);
+}
+
+function fallbackOptions(text: string): ClarifyOption[] {
+  return [
+    { label: 'ask a question about your chats', action: { t: 'question', text } },
+    { label: 'give feedback / teach me', action: { t: 'feedback', text } },
+    { label: 'change a setting', action: { t: 'setting', text } },
+  ];
+}
+
+/** Turns one of the understand step's guesses into an action, or null when it can't be acted on. */
+function actionForGuess(guess: string, text: string, turn: Turn): OwnerAction | null {
+  const profile = turn.deps.getProfile();
+  const sc = matchShortcut(guess, { now: turn.now, timezone: profile.timezone, clarificationPending: false });
+  if (sc && sc.t !== 'choose') return sc;
+  const g = guess.toLowerCase();
+  if (/\bhelp\b/.test(g)) return { t: 'help' };
+  if (/\b(?:digest|summary)\b/.test(g) && !/\b(?:time|times|length|shorter|longer|setting)\b/.test(g)) {
+    const m = /\b(\d{1,3})\s*(hours?|days?|weeks?)\b/.exec(g);
+    if (!m) return { t: 'digest' };
+    const n = Number(m[1]);
+    const h = n * (m[2]!.startsWith('h') ? 1 : m[2]!.startsWith('d') ? 24 : 168);
+    return { t: 'digest', sinceHours: Math.min(MAX_HOURS, Math.max(MIN_HOURS, h)) };
+  }
+  if (/\b(?:setting|time|times|length|shorter|longer|mute|pause|resume|schedule)\b/.test(g)) return { t: 'setting', text };
+  if (/\b(?:feedback|teach|learn|rule|remember|prefer)\w*/.test(g)) return { t: 'feedback', text };
+  if (/\b(?:about you|persona|myself|who i am)\b/.test(g)) return { t: 'persona', text };
+  if (/\b(?:question|ask|find|search|what|who|when)\b/.test(g)) return { t: 'question', text };
+  return null;
+}
+
+function unclear(turn: Turn, u: Understanding): string {
+  const options: ClarifyOption[] = [];
+  const seen = new Set<string>();
+  for (const guess of u.alternatives) {
+    const action = actionForGuess(guess, turn.text, turn);
+    if (!action) continue;
+    const key = JSON.stringify(action);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    options.push({ label: guess, action });
+  }
+  return clarify(turn, 'I\'m not sure what you mean. Did you want to:', options.length ? options : fallbackOptions(turn.text), HELP_LINE);
+}
+
+function refFor(turn: Turn): DigestRef | null {
+  return currentDigestRef(turn.deps.db, turn.quotedId);
+}
+
+/** The single digest entry a swipe-reply quotes, if the quoted text is exactly one entry. */
+function quotedEntry(ref: DigestRef, quotedText: string | null): number | null {
+  if (!ref.quoted || !quotedText) return null;
+  const q = plainLine(quotedText);
+  if (!q) return null;
+  const hits = ref.entries.filter((e) => {
+    const l = plainLine(e.line);
+    return l && (q.includes(l) || l.includes(q));
+  });
+  return hits.length === 1 ? hits[0]!.n : null;
+}
+
+async function itemAction(turn: Turn, ref: DigestRef | null, numbers: number[], verb: ItemVerb): Promise<string> {
+  if (!ref) return NO_DIGEST_REPLY;
+  return executeItemAction({ ...turn.deps, now: turn.now }, ref, numbers, verb);
+}
+
+async function settingAction(turn: Turn, text: string): Promise<string> {
+  const { deps } = turn;
+  const cmd = await parseCommand(deps.llm, text, turn.quotedText ?? deps.lastDigestText());
+  if (cmd.type === 'not_a_command') {
+    return clarify(turn, 'I couldn\'t tell which setting to change. Did you want to:', [
+      { label: 'change when digests arrive or how long they are', action: { t: 'setting', text: `change my digest settings: ${text}` } },
+      { label: 'teach me a preference', action: { t: 'feedback', text } },
+      { label: 'ask a question about your chats', action: { t: 'question', text } },
+    ], HELP_LINE);
+  }
+  return executeCommand(deps, cmd, turn.now);
+}
+
+async function feedbackAction(turn: Turn, text: string): Promise<string> {
+  const reply = await learnFeedback({ ...turn.deps, now: turn.now }, text);
+  if (reply !== null) return reply;
+  return clarify(turn, 'I couldn\'t tell what to learn from that. Did you want to:', [
+    { label: 'change a setting', action: { t: 'setting', text } },
+    { label: 'ask a question about your chats', action: { t: 'question', text } },
+  ], HELP_LINE);
+}
+
+async function questionAction(turn: Turn, text: string): Promise<string> {
+  const { deps } = turn;
+  const ref = turn.quotedId ? refFor(turn) : null;
+  const n = ref ? quotedEntry(ref, turn.quotedText) : null;
+  if (ref && n !== null) return itemAction(turn, ref, [n], { kind: 'question', text });
+  return answerQuestion({ db: deps.db, llm: deps.llm, profile: deps.getProfile(), now: deps.now }, text,
+    turn.quotedText ? { context: turn.quotedText } : {});
+}
+
+async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
+  const { deps } = turn;
+  switch (action.t) {
+    case 'digest':
+      await deps.runDigestNow(action.sinceHours !== undefined ? { sinceHours: action.sinceHours } : {});
+      return ''; // the digest itself is the reply
+    case 'items': return itemAction(turn, refFor(turn), action.numbers, action.verb);
+    case 'question': return questionAction(turn, action.text);
+    case 'feedback': return feedbackAction(turn, action.text);
+    case 'setting': return settingAction(turn, action.text);
+    case 'persona':
+      return deps.mergePersona ? deps.mergePersona(action.text) : feedbackAction(turn, action.text);
+    case 'help': return HELP_TEXT;
+    case 'confirm': case 'cancel': case 'undo': case 'list_groups': case 'show_learned':
+      return commandAction(deps, action.t, turn.now);
+  }
+}
+
+function verbFrom(u: Understanding, text: string): ItemVerb {
+  if (u.verb === 'done') return { kind: 'done' };
+  if (u.verb === 'question') return { kind: 'question', text };
+  if (u.verb === 'label' && u.label) return { kind: 'label', label: u.label };
+  return { kind: 'show' };
+}
+
+async function itemsByUnderstanding(turn: Turn, ref: DigestRef | null, u: Understanding): Promise<string> {
+  if (!ref) return NO_DIGEST_REPLY;
+  const verb = verbFrom(u, turn.text);
+  if (u.items.length) return itemAction(turn, ref, u.items, verb);
+  const quoted = quotedEntry(ref, turn.quotedText);
+  if (quoted !== null) return itemAction(turn, ref, [quoted], verb);
+  if (ref.entries.length === 0) return "That digest doesn't have any numbered items.";
+  const matches = matchEntriesByText(ref, turn.text);
+  if (matches.length === 1) return itemAction(turn, ref, [matches[0]!.n], verb);
+  const pool = matches.length ? matches : ref.entries;
+  const question = matches.length ? 'Which one do you mean?' : 'I couldn\'t tell which item you mean. Is it one of these?';
+  return clarify(turn, question, pool.map((e) => ({
+    label: plainLine(e.line),
+    action: { t: 'items', numbers: [e.n], verb },
+  })));
+}
+
+async function dispatch(turn: Turn): Promise<string> {
+  const { deps } = turn;
+  const ref = refFor(turn);
+  const u = await understand(deps.llm, deps.getProfile(), turn.text, { ref, quotedText: turn.quotedText });
+  switch (u.kind) {
+    case 'items': return itemsByUnderstanding(turn, ref, u);
+    case 'digest': {
+      const h = u.sinceHours === undefined ? undefined : Math.min(MAX_HOURS, Math.max(MIN_HOURS, Math.round(u.sinceHours)));
+      return runAction(turn, h === undefined ? { t: 'digest' } : { t: 'digest', sinceHours: h });
+    }
+    case 'help': return HELP_TEXT;
+    case 'question': return runAction(turn, { t: 'question', text: turn.text });
+    case 'feedback': return runAction(turn, { t: 'feedback', text: turn.text });
+    case 'setting': return runAction(turn, { t: 'setting', text: turn.text });
+    case 'persona': return runAction(turn, { t: 'persona', text: turn.text });
+    case 'unclear': return unclear(turn, u);
+  }
+}
+
+/** Handles one owner message and returns the reply ('' when the action already sent its own output). */
+export async function handleOwnerMessage(deps: ConversationDeps, m: NormalizedMessage): Promise<string> {
+  const now = deps.now();
+  const text = (m.text ?? m.mediaCaption ?? '').trim();
+  if (!text) return '';
+  const pending = pendingClarification(deps.db, now);
+  const turn: Turn = { deps, now, text, quotedId: m.quotedId, quotedText: m.quotedText ?? null, wasPending: pending !== null };
+  const sc = matchShortcut(text, { now, timezone: deps.getProfile().timezone, clarificationPending: pending !== null });
+
+  // 1. An answer to the pending clarification.
+  if (pending) {
+    let chosen: OwnerAction | null = null;
+    if (sc?.t === 'choose') {
+      chosen = pending.options[sc.option - 1]?.action ?? null;
+      if (!chosen) {
+        const n = pending.options.length;
+        return n === 1
+          ? 'There was only one option — reply "1" for it, or just say it another way.'
+          : `I only gave ${n} options — reply with a number from 1 to ${n}, or just say it another way.`;
+      }
+    } else if (sc?.t === 'confirm' && pending.options.length === 1) {
+      chosen = pending.options[0]!.action;
+    } else if (sc?.t === 'confirm') {
+      return 'Which one? Reply with the number of the option you want.';
+    } else {
+      chosen = resolveChoice(pending, text);
+    }
+    if (chosen) {
+      clearPendingActions(deps.db);
+      return runAction({ ...turn, wasPending: false }, chosen);
+    }
+  }
+
+  // 2. Shortcuts: no LLM call.
+  if (sc && sc.t !== 'choose') return runAction(turn, sc);
+
+  // 3–4. Understand, then dispatch.
+  return dispatch(turn);
+}

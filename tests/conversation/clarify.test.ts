@@ -41,7 +41,7 @@ describe('clarification state', () => {
     const deps = { db, llm: new FakeLlm(), wa: new FakeWa(), profilePath, getProfile: () => profile,
       setProfile: (p: Profile) => { profile = p; }, runDigestNow: vi.fn(async () => {}), onDigestSettingsChanged: vi.fn() };
     askClarification(db, NOW, 'q', opts);
-    expect(await executeCommand(deps, { type: 'confirm' }, NOW + 1)).toBe('Nothing to confirm.');
+    expect(await executeCommand(deps, { type: 'confirm' }, NOW + 1)).toBe("There's nothing waiting for a yes right now.");
     await executeCommand(deps, { type: 'forget_rule', id: 1 }, NOW + 2);
     expect(pendingClarification(db, NOW + 3)).toBeNull();
     expect((latestPendingAction<{ kind?: string }>(db))?.payload.kind).toBeUndefined();

@@ -57,7 +57,7 @@ export async function learnFeedback(deps: CommandDeps & { now: number }, text: s
 
   const validTimes = fb.digest.times.filter(isDigestTime);
   const badTimes = fb.digest.times.filter((t) => !isDigestTime(t));
-  if (badTimes.length) notes.push(`I ignored ${badTimes.map((t) => `"${clean(t, 20)}"`).join(', ')} because digest times need to look like 08:30.`);
+  if (badTimes.length) notes.push(`I ignored ${badTimes.map((t) => `"${clean(t, 20)}"`).join(', ')} because I couldn't read it as a time of day.`);
   const maxLength = fb.digest.maxLength;
   const times = validTimes.length ? validTimes : undefined;
   if (times || maxLength) {

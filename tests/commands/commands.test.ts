@@ -68,7 +68,7 @@ describe('executeCommand', () => {
     const s = setup({ rules: [{ id: 2, text: 'ignore spam', createdAt: 'x' }] });
     await run(s, { type: 'forget_rule', id: 2 });
     const r = await run(s, { type: 'confirm' }, NOW + 10 * 60_000 + 1);
-    expect(r).toBe('That request expired — please ask again.');
+    expect(r).toBe('That was more than 10 minutes ago, so I let it go — just ask again.');
     expect(s.profile.rules).toHaveLength(1);
   });
 
@@ -161,8 +161,8 @@ describe('executeCommand', () => {
 
   it('track by index without a list is refused', async () => {
     const s = setup();
-    expect(await run(s, { type: 'track_group', index: 1, client: 'c', purpose: 'p' })).toBe('Please send "list my groups" first.');
-    expect(await run(s, { type: 'untrack_group', index: 1 })).toBe('Please send "list my groups" first.');
+    expect(await run(s, { type: 'track_group', index: 1, client: 'c', purpose: 'p' })).toBe('I need to show you the numbered group list first — say "list my groups".');
+    expect(await run(s, { type: 'untrack_group', index: 1 })).toBe('I need to show you the numbered group list first — say "list my groups".');
   });
 
   it('16th track_group is refused with limit message', async () => {
@@ -201,7 +201,7 @@ describe('executeCommand', () => {
 
   it('mute by name needs confirm; unresolvable asks to clarify', async () => {
     const s = setup({ people: [{ name: 'Ravi', phone: '+91 91111 22222', label: 'other' }] });
-    expect(await run(s, { type: 'mute', target: 'Nobody' })).toMatch(/which|clarify/i);
+    expect(await run(s, { type: 'mute', target: 'Nobody' })).toMatch(/couldn.t tell who "Nobody" is/);
     expect(s.profile.muted).toEqual([]);
     expect(await run(s, { type: 'mute', target: 'ravi' })).toMatch(/Reply "yes"/);
     await run(s, { type: 'confirm' }, NOW + 1);
@@ -241,7 +241,7 @@ describe('executeCommand', () => {
     expect(s.profile.trial).toBe(true);
     await run(s, { type: 'confirm' }, NOW + 1);
     expect(s.profile.trial).toBe(false);
-    expect(await run(s, { type: 'set_digest', times: ['9:00'] })).toMatch(/HH:mm/);
+    expect(await run(s, { type: 'set_digest', times: ['9:00'] })).toBe('I couldn\'t read those times — try something like "digest at 9am and 7pm".');
     expect(s.deps.onDigestSettingsChanged).not.toHaveBeenCalled();
     expect(await run(s, { type: 'set_digest', times: ['09:00'], maxLength: 'short' })).toMatch(/^Done/);
     expect(s.profile.digest).toMatchObject({ times: ['09:00'], maxLength: 'short' });
@@ -267,7 +267,7 @@ describe('executeCommand', () => {
 
   it('forget_example waits for yes, removes the example, and undo restores it', async () => {
     const s = setup({ examples: [{ id: 3, excerpt: 'Need 50 units', label: 'not a lead', createdAt: 'x' }, { id: 4, excerpt: 'b', label: 'l', createdAt: 'x' }] });
-    expect(await run(s, { type: 'forget_example', id: 9 })).toBe('There is no example E9.');
+    expect(await run(s, { type: 'forget_example', id: 9 })).toBe('I don\'t have an example E9. Say "what have you learned" to see them.');
     const r = await run(s, { type: 'forget_example', id: 3 });
     expect(r).toMatch(/About to forget example E3 .*Need 50 units.*Reply "yes"/);
     expect(s.profile.examples).toHaveLength(2);

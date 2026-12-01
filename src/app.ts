@@ -10,13 +10,13 @@ import { createLlmClient } from './llm/client.js';
 import { createPipeline } from './ingest/pipeline.js';
 import type { WaEvent } from './ingest/normalize.js';
 import { expireStale } from './items/classify.js';
-import { answerQuestion } from './ask/answer.js';
-import { executeCommand, parseCommand, type CommandDeps } from './commands/commands.js';
+import type { CommandDeps } from './commands/commands.js';
+import { handleOwnerMessage } from './conversation/handle.js';
 import { createInterview } from './onboarding/interview.js';
 import { startDigestScheduler } from './digest/scheduler.js';
 import { createRouter } from './wa/router.js';
 import { isSelfChat, ownIdsFrom } from './wa/events.js';
-import { reconcileTrackedChats, recordSentByAgent } from './db/repo.js';
+import { lastDigest, reconcileTrackedChats, recordSentByAgent } from './db/repo.js';
 import { createBaileysWa } from './wa/baileys.js';
 
 export const RETRY_INTERVAL_MS = 5 * 60_000;
@@ -123,10 +123,11 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   });
   const router = createRouter({
     db, wa: agentWa, interview, getProfile,
-    parseCommand: (text, last) => parseCommand(llm, text, last),
-    executeCommand: (cmd) => executeCommand(cmdDeps, cmd, now()),
-    answerQuestion: (q) => answerQuestion({ db, llm, profile: getProfile(), now }, q),
-    lastAgentMessage: () => lastAgentText,
+    converse: (m) => handleOwnerMessage({
+      ...cmdDeps, now,
+      // The last agent message (a digest or a group list) is the context for parsing a setting.
+      lastDigestText: () => lastAgentText ?? lastDigest(db)?.content ?? null,
+    }, m),
     log: log.child({ module: 'router' }),
   });
 

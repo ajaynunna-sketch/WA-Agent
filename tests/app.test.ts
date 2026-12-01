@@ -92,7 +92,6 @@ describe('app', () => {
 
     // digest now
     const before = s.wa.sent.length;
-    s.llm.queueJson({ type: 'digest_now' });
     s.llm.queueText('Asha asked for the keyword report.');
     s.self('digest now');
     await app.idle();
@@ -102,7 +101,7 @@ describe('app', () => {
     expect(s.wa.sent.at(-1)).toContain('Asha asked for the keyword report.'); // the digest is the reply
 
     // a question
-    s.llm.queueJson({ type: 'not_a_command' });
+    s.llm.queueJson({ kind: 'question' });
     s.llm.queueJson({ intent: 'open_items', client: null, sinceDays: null, kinds: [] });
     s.llm.queueText('You owe Asha the keyword report [1].');
     const q = makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text: 'what do I owe people?', ts: Date.now() });
@@ -111,10 +110,19 @@ describe('app', () => {
     expect(s.wa.sent.at(-1)).toContain('You owe Asha the keyword report [1].');
     expect(s.wa.sent.at(-1)).toContain('Sources:');
 
-    // the command parser saw the whole digest as the last agent message
-    const cmdCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
-    expect(cmdCalls[0]!.user).toContain('Trial digest');
-    expect(cmdCalls[0]!.user).toContain('Asha asked for the keyword report.');
+    // "digest now" was a shortcut (no LLM call); the question went through the understand step
+    expect(s.llm.calls.some((c) => c.user.includes('digest now'))).toBe(false);
+    const understandCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
+    expect(understandCalls[0]!.user).toContain('Digest entries (numbered):');
+
+    // a setting is parsed with the last agent message as context
+    s.llm.queueJson({ kind: 'setting' });
+    s.llm.queueJson({ type: 'pause' });
+    s.self('stop the scheduled digests for now');
+    await app.idle();
+    expect(s.wa.sent.at(-1)).toContain('Paused scheduled digests.');
+    const parseCall = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('stop the scheduled digests')).at(-1)!;
+    expect(parseCall.user).toContain('Last assistant message: "You owe Asha the keyword report');
 
     // every send went through sendToSelf; there is no other way to send
     expect(s.wa.sent.length).toBeGreaterThan(0);
@@ -146,6 +154,7 @@ describe('app', () => {
   it('answers a recent self-chat command delivered from the offline queue (upsert append)', async () => {
     const s = setup({ profile: { onboarding: 'done' } });
     app = await s.start();
+    s.llm.queueJson({ kind: 'setting' });
     s.llm.queueJson({ type: 'pause' });
     s.self('pause', { isHistory: true, id: 'OFF1', ts: Date.now() - 5 * 60_000 }, 'offline');
     await app.idle();
@@ -261,6 +270,7 @@ describe('app', () => {
   it('a digest-settings command reschedules immediately', async () => {
     const s = setup({ profile: { onboarding: 'done', digest: { times: ['08:30'] } } });
     app = await s.start();
+    s.llm.queueJson({ kind: 'setting' });
     s.llm.queueJson({ type: 'set_digest', times: ['07:00'] });
     s.self('send digests at 7am');
     await app.idle();
