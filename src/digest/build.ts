@@ -132,8 +132,15 @@ export async function buildDigest(
   section('📌 *WAITING ON YOU*', waiting.map(itemLine), waiting.length); // listItems is ordered oldest first
   section('🎯 *NEW LEADS*', leads.map(itemLine), leads.length);
   section('↩️ *REPLIES YOU WERE EXPECTING*', expected.map(itemLine), expected.length);
-  // Open requests from other chats are numbered too, so the owner can act on them.
-  section('📋 *OTHER REQUESTS*', otherRequests.map(itemLine), otherRequests.length);
+  // Open requests from other chats are numbered too, so the owner can act on them. They can pile up,
+  // so only the newest few are listed (as many as the digest length allows); the rest are counted.
+  const cap = BULLETS[profile.digest.maxLength];
+  const shownOther = [...otherRequests].sort((a, b) => b.openedAt - a.openedAt || b.id - a.id).slice(0, cap);
+  const moreOther = otherRequests.length - shownOther.length;
+  section('📋 *OTHER REQUESTS*', [
+    ...shownOther.map(itemLine),
+    ...(moreOther > 0 ? [`+${moreOther} more — ask "other requests" to see all`] : []),
+  ], otherRequests.length);
 
   const elseLines: string[] = [];
   if (llmMsgs.length) {

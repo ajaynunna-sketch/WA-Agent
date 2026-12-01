@@ -341,6 +341,24 @@ export function insertDigestEntries(db: Db, digestId: number, entries: DigestEnt
   })();
 }
 
+/** Stores a digest and its numbered entries together (all or nothing); returns the digest id. */
+export function insertDigestWithEntries(db: Db, d: Omit<Digest, 'id'>, entries: DigestEntry[]): number {
+  return db.transaction(() => {
+    const id = insertDigest(db, d);
+    insertDigestEntries(db, id, entries);
+    return id;
+  })();
+}
+
+/** Removes a digest that never reached the owner, with its entries and chunk ids. */
+export function deleteDigest(db: Db, id: number): void {
+  db.transaction(() => {
+    db.prepare('DELETE FROM digest_entries WHERE digest_id = ?').run(id);
+    db.prepare('DELETE FROM digest_messages WHERE digest_id = ?').run(id);
+    db.prepare('DELETE FROM digests WHERE id = ?').run(id);
+  })();
+}
+
 export function digestEntries(db: Db, digestId: number): DigestEntry[] {
   const rows = db.prepare('SELECT * FROM digest_entries WHERE digest_id = ? ORDER BY n').all(digestId) as Row[];
   return rows.map((r) => ({ n: r.n, itemId: r.item_id, messageId: r.message_id, chatId: r.chat_id, line: r.line }));

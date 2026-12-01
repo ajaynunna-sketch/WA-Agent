@@ -2,7 +2,7 @@ import cron from 'node-cron';
 import type { Db } from '../db/schema.js';
 import type { LlmClient, WaPort } from '../types.js';
 import type { Profile } from '../profile/profile.js';
-import { insertDigest, insertDigestEntries, lastDigest, recordDigestMessage, recordSentByAgent } from '../db/repo.js';
+import { deleteDigest, insertDigestWithEntries, lastDigest, recordDigestMessage, recordSentByAgent } from '../db/repo.js';
 import { buildDigest } from './build.js';
 
 const HOUR_MS = 3_600_000;
@@ -34,16 +34,24 @@ export function startDigestScheduler(deps: {
     const start = hours ? now - hours * HOUR_MS : lastDigest(db)?.sentAt ?? now - 24 * HOUR_MS;
     const windowLabel = hours ? windowText(hours) : undefined;
     const { chunks, entries } = await buildDigest({ db, llm, profile, now }, { start, end: now }, { catchingUp: deps.isCatchingUp(), windowLabel });
-    const ids: string[] = [];
-    for (const c of chunks) {
-      const id = await wa.sendToSelf(c);
-      recordSentByAgent(db, id);
-      ids.push(id);
-    }
     const content = chunks.join('\n');
-    const digestId = insertDigest(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content });
-    insertDigestEntries(db, digestId, entries);
-    for (const id of ids) recordDigestMessage(db, id, digestId);
+    // Stored before sending, so numbers in any chunk that does go out resolve to this digest even if a
+    // later chunk fails to send.
+    const digestId = insertDigestWithEntries(db, { sentAt: now, periodStart: start, periodEnd: now, trial: profile.trial, content }, entries);
+    let sent = 0;
+    try {
+      for (const c of chunks) {
+        const id = await wa.sendToSelf(c);
+        recordSentByAgent(db, id);
+        recordDigestMessage(db, id, digestId);
+        sent++;
+      }
+    } catch (e) {
+      // Nothing reached the owner: forget the digest, so numbers keep pointing at the one they saw
+      // and the next digest still covers this period.
+      if (sent === 0) deleteDigest(db, digestId);
+      throw e;
+    }
     deps.onSent?.(content);
   }
   const serialised = (w?: DigestWindow): Promise<void> => {

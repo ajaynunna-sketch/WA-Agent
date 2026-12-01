@@ -140,6 +140,34 @@ describe('buildDigest', () => {
   });
 });
 
+describe('OTHER REQUESTS cap', () => {
+  it('shows at most the digest length (short = 5), newest first, then an unnumbered "+N more" line', async () => {
+    const { db, llm, profile } = setup({ digest: { times: ['09:00'], maxLength: 'short' } });
+    for (let i = 1; i <= 8; i++) {
+      const m = msg(db, { chatId: OTHER, senderJid: OTHER, text: `req ${i}`, ts: NOW - (10 - i) * H });
+      insertItem(db, { chatId: OTHER, sourceMessageId: m.id, kind: 'request', summary: `request ${i}`, openedAt: m.ts });
+    }
+    const built = await buildDigest({ db, llm, profile, now: NOW }, period);
+    const out = built.chunks.join('\n');
+    expect(out).toContain('📋 *OTHER REQUESTS* (8)\n1. *Random Co* — request 8');
+    expect(out).toContain('5. *Random Co* — request 4');
+    expect(out).not.toContain('request 3');
+    expect(out).toContain('+3 more — ask "other requests" to see all');
+    expect(built.entries).toHaveLength(5);
+  });
+
+  it('medium allows 10 and shows no "more" line when everything fits', async () => {
+    const { db, llm, profile } = setup({ digest: { times: ['09:00'], maxLength: 'medium' } });
+    for (let i = 1; i <= 10; i++) {
+      const m = msg(db, { chatId: OTHER, senderJid: OTHER, text: `req ${i}`, ts: NOW - (12 - i) * H });
+      insertItem(db, { chatId: OTHER, sourceMessageId: m.id, kind: 'request', summary: `request ${i}`, openedAt: m.ts });
+    }
+    const built = await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(built.entries).toHaveLength(10);
+    expect(built.chunks.join('\n')).not.toContain('more — ask');
+  });
+});
+
 describe('splitForWhatsApp', () => {
   it('splits digest into chunks under 3500 chars at line boundaries', () => {
     const lines = Array.from({ length: 150 }, (_, i) => `• line ${i} ${'x'.repeat(50)}`);

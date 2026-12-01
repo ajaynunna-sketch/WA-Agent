@@ -123,6 +123,33 @@ describe('scheduler', () => {
     expect(es[0]!.n).toBe(1);
   });
 
+  it('a send failing midway keeps the digest and its entries; sent chunks resolve to it', async () => {
+    const { s, wa, db, llm } = setup();
+    const m = makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' });
+    upsertChat(db, { id: m.chatId, type: 'individual', name: 'Bob' });
+    upsertMessage(db, m);
+    insertItem(db, { chatId: m.chatId, sourceMessageId: m.id, kind: 'lead', summary: 'send quote', openedAt: m.ts });
+    upsertMessage(db, makeMsg({ chatId: m.chatId, senderJid: m.chatId, ts: Date.now() - 500, text: 'more chatter' }));
+    llm.queueText(Array.from({ length: 200 }, (_, i) => `• bullet number ${i} with some words`).join('\n'));
+    const send = wa.sendToSelf.bind(wa);
+    let n = 0;
+    wa.sendToSelf = async (t: string) => { if (++n === 2) throw new Error('socket closed'); return send(t); };
+    await expect(s.runNow()).rejects.toThrow('socket closed');
+    const d = lastDigest(db)!;
+    expect(d).toBeDefined();
+    expect(digestIdForMessage(db, 'sent-1')).toBe(d.id);
+    expect(digestEntries(db, d.id)[0]!.line).toContain('send quote');
+  });
+
+  it('a digest whose first chunk fails to send is not kept', async () => {
+    const { s, wa, db, llm } = setup();
+    upsertMessage(db, makeMsg({ chatId: '919000000001@s.whatsapp.net', senderJid: '919000000001@s.whatsapp.net', ts: Date.now() - 1000, text: 'hi' }));
+    llm.queueText('• x');
+    wa.sendToSelf = async () => { throw new Error('socket closed'); };
+    await expect(s.runNow()).rejects.toThrow('socket closed');
+    expect(lastDigest(db)).toBeUndefined();
+  });
+
   it('window in hours', async () => {
     const { s, wa, db, llm } = setup({ trial: false });
     llm.queueText('• x');
