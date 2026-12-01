@@ -24,7 +24,8 @@ export const PARSER_CONTEXT_MAX = 2000;
 export function parserContext(text: string, max = PARSER_CONTEXT_MAX): string {
   if (text.length <= max) return text;
   const lines = text.split('\n');
-  const keep = (l: string): boolean => l.startsWith('•') || /^\*[^*]+\*$/.test(l.trim());
+  // Item lines ("• …", "📎 …") and section headings ("📌 *WAITING ON YOU* (2)", or older "*Waiting on you*").
+  const keep = (l: string): boolean => l.startsWith('•') || l.startsWith('📎') || /^\S{0,3}\s?\*[^*]+\*( \(\d+\))?$/u.test(l.trim());
   const important = lines.filter(keep).join('\n');
   if (!important) return text.slice(0, max);
   if (important.length >= max) return important.slice(0, max);

@@ -310,8 +310,8 @@ describe('corrections fix the item', () => {
       upsertMessage(s.db, m);
       return insertItem(s.db, { chatId: it.chat, sourceMessageId: m.id, kind: it.kind, summary: it.summary, openedAt: m.ts });
     });
-    const lines = digestLines ?? items.map((it) => `• Random Co: ${it.summary} — 1h ago`);
-    insertDigest(s.db, { sentAt: NOW - 60_000, periodStart: NOW - 86_400_000, periodEnd: NOW - 60_000, trial: true, content: `🧪 Trial digest\n\n*New leads*\n${lines.join('\n')}` });
+    const lines = digestLines ?? items.map((it) => `• *Random Co* — ${it.summary}  _(1h ago)_`);
+    insertDigest(s.db, { sentAt: NOW - 60_000, periodStart: NOW - 86_400_000, periodEnd: NOW - 60_000, trial: true, content: `🧪 Trial digest\n📅 *Digest · 3 Dec, 20:30*\n━━━━━━━━━━━━━━━\n🎯 *NEW LEADS* (${lines.length})\n${lines.join('\n')}` });
     return { s, ids };
   }
   const item = (s: ReturnType<typeof setup>, id: number) => listItems(s.db).find((i) => i.id === id)!;
@@ -379,12 +379,13 @@ describe('parser context', () => {
     const llm = new FakeLlm();
     llm.queueJson({ type: 'not_a_command' });
     const filler = Array.from({ length: 80 }, (_, i) => `some long chatter summary paragraph number ${i}`).join('\n');
-    const digest = `🧪 Trial digest\n\n*Waiting on you*\n• Acme: send the keyword report — 2h ago\n\n${filler}\n\n*Gone stale*\n• Zed: old thing — 9d ago`;
+    const digest = `🧪 Trial digest\n📅 *Digest · 3 Dec, 20:30*\n━━━━━━━━━━━━━━━\n📌 *WAITING ON YOU* (1)\n• *Acme* — send the keyword report  _(2h ago)_\n━━━━━━━━━━━━━━━\n${filler}\n━━━━━━━━━━━━━━━\n🕸️ *GONE STALE* (1)\n• *Zed* — old thing  _(9d ago)_`;
     expect(digest.length).toBeGreaterThan(2000);
     await parseCommand(llm, "that's not a lead", digest);
     const user = llm.calls[0]!.user;
-    expect(user).toContain('• Acme: send the keyword report');
-    expect(user).toContain('• Zed: old thing');
+    expect(user).toContain('• *Acme* — send the keyword report');
+    expect(user).toContain('📌 *WAITING ON YOU* (1)');
+    expect(user).toContain('• *Zed* — old thing');
     const ctx = JSON.parse(user.split('\n')[0]!.replace(/^Last assistant message: /, '')) as string;
     expect(ctx.length).toBeLessThanOrEqual(2000);
     llm.queueJson({ type: 'not_a_command' });

@@ -52,12 +52,14 @@ describe('buildDigest', () => {
     msg(db, { chatId: OTHER, senderJid: OTHER, text: 'random chatter', ts: NOW - H });
     llm.queueText('• something else');
     const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
-    const idx = ['*Waiting on you*', '*New leads*', '*Replies you were expecting*', '*Everything else*', '*Gone stale*'].map((h) => out.indexOf(h));
+    const idx = ['📌 *WAITING ON YOU* (2)', '🎯 *NEW LEADS* (1)', '↩️ *REPLIES YOU WERE EXPECTING* (1)', '💬 *EVERYTHING ELSE*', '🕸️ *GONE STALE* (1)'].map((h) => out.indexOf(h));
     expect(idx.every((i) => i >= 0)).toBe(true);
     expect([...idx].sort((x, y) => x - y)).toEqual(idx);
     expect(out.indexOf('asked for keyword report')).toBeLessThan(out.indexOf('wants invoice'));
-    expect(out).toContain('• Sharma · SEO group: asked for keyword report — 2d ago');
-    expect(out).toContain('• Mr Sharma: wants invoice — 5h ago');
+    expect(out).toContain('• *Sharma · SEO group* — asked for keyword report  _(2d ago)_');
+    expect(out).toContain('• *Mr Sharma* — wants invoice  _(5h ago)_');
+    expect(out).toContain('━━━━━━━━━━━━━━━');
+    expect(out).toMatch(/^📅 \*Digest · \d{1,2} \w{3}, \d\d:\d\d\*$/m);
     expect(llm.calls[0]!.priority).toBe('digest');
     expect(llm.calls[0]!.user).not.toContain('enquiry'); // listed items' sources excluded (the lead msg text is "hello")
   });
@@ -70,6 +72,7 @@ describe('buildDigest', () => {
     const lines = out.join('\n').split('\n');
     expect(lines[0]).toBe('🧪 Trial digest — reply with corrections anytime.');
     expect(lines[1]).toBe('⏳ Still catching up on history.');
+    expect(lines[2]).toMatch(/^📅 \*Digest · /);
   });
 
   it('group items show client and purpose', async () => {
@@ -77,7 +80,7 @@ describe('buildDigest', () => {
     const m = msg(db, { chatId: G, chatType: 'group', ts: NOW - 30_000 });
     insertItem(db, { chatId: G, sourceMessageId: m.id, kind: 'request', summary: 'ping', openedAt: m.ts });
     const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
-    expect(out).toContain('• Sharma · SEO group: ping — just now');
+    expect(out).toContain('• *Sharma · SEO group* — ping  _(just now)_');
   });
 
   it('media from tracked chat listed with open-chat pointer', async () => {
@@ -86,9 +89,9 @@ describe('buildDigest', () => {
     msg(db, { chatId: DM, text: null, mediaType: 'image', ts: NOW - 2 * H });
     const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
     expect(llm.calls).toHaveLength(0);
-    expect(out).toContain('*Everything else*');
-    expect(out).toMatch(/• Sharma · SEO group sent a document at \d\d:\d\d — open chat$/m);
-    expect(out).toMatch(/• Mr Sharma sent an image at \d\d:\d\d — open chat https:\/\/wa\.me\/919812345678/);
+    expect(out).toContain('💬 *EVERYTHING ELSE*');
+    expect(out).toMatch(/📎 \*Sharma · SEO group\* sent a document at \d\d:\d\d — open chat$/m);
+    expect(out).toMatch(/📎 \*Mr Sharma\* sent an image at \d\d:\d\d — open chat https:\/\/wa\.me\/919812345678/);
     expect(out).not.toMatch(/SEO group sent a document at \d\d:\d\d — open chat https/);
   });
 
@@ -98,7 +101,7 @@ describe('buildDigest', () => {
     msg(db, { chatId: DM, fromMe: true, ts: NOW - H });
     const out = await buildDigest({ db, llm, profile, now: NOW }, period);
     expect(out).toHaveLength(1);
-    expect(out[0]).toMatch(/^Nothing new since /);
+    expect(out[0]).toMatch(/✅ Nothing new since /);
     expect(llm.calls).toHaveLength(0);
 
     msg(db, { chatId: DM, text: 'hi there', ts: NOW - H });
@@ -113,7 +116,7 @@ describe('buildDigest', () => {
     insertItem(db, { chatId: OTHER, sourceMessageId: m.id, kind: 'request', summary: 'call back', openedAt: m.ts });
     llm.queueText('• Random Co wants a call');
     const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
-    expect(out).not.toContain('*Waiting on you*');
+    expect(out).not.toContain('WAITING ON YOU');
     expect(out).toContain('Random Co wants a call');
     expect(llm.calls[0]!.user).toContain('please call me');
   });
@@ -172,8 +175,8 @@ describe('splitForWhatsApp', () => {
     upsertMessage(db, makeMsg({ chatId: NOPN, senderJid: NOPN, senderName: 'Zed', text: 'hello there', ts: NOW - H }));
     llm.queueText('• Zed said hello');
     const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).join('\n');
-    expect(out).toContain('*Waiting on you*\n• Mr Sharma: wants invoice');
-    expect(out).toMatch(/Mr Sharma sent a document at .* open chat https:\/\/wa\.me\/919812345678/);
+    expect(out).toContain('📌 *WAITING ON YOU* (1)\n• *Mr Sharma* — wants invoice');
+    expect(out).toMatch(/Mr Sharma\* sent a document at .* open chat https:\/\/wa\.me\/919812345678/);
     expect(out).not.toMatch(/wa\.me\/(77777|88888)/);
   });
 
@@ -196,7 +199,7 @@ describe('buildDigest with an explicit window ("digest for last 2 days")', () =>
     insertItem(db, { chatId: G, sourceMessageId: old.id, kind: 'request', summary: 'old report request', openedAt: old.ts });
     insertItem(db, { chatId: DM, sourceMessageId: recent.id, kind: 'request', summary: 'wants invoice', openedAt: recent.ts });
     const out = (await buildDigest({ db, llm, profile, now: NOW }, { start: NOW - 2 * DAY, end: NOW }, { windowLabel: 'the last 2 days' })).join('\n');
-    expect(out).toContain('Digest for the last 2 days');
+    expect(out).toContain('📅 *Digest for the last 2 days*');
     expect(out).toContain('wants invoice');
     expect(out).not.toContain('old report request');
   });

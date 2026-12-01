@@ -43,6 +43,8 @@ const relAge = (ms: number): string => {
 const hhmm = (ts: number, tz: string): string =>
   new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ts));
 
+const SEPARATOR = '━━━━━━━━━━━━━━━';
+
 export async function buildDigest(
   deps: { db: Db; llm: LlmClient; profile: Profile; now?: number | (() => number) },
   period: { start: number; end: number },
@@ -80,7 +82,8 @@ export async function buildDigest(
       0, profile.timezone,
     ).name;
   };
-  const itemLine = (i: Item): string => `• ${chatLabel(i.chatId)}: ${i.summary} — ${relAge(now - i.openedAt)}`;
+  // WhatsApp formatting: *bold* names, _italic_ age. The summary stays verbatim (corrections match on it).
+  const itemLine = (i: Item): string => `• *${chatLabel(i.chatId)}* — ${i.summary}  _(${relAge(now - i.openedAt)})_`;
 
   const inPeriod = (ts: number): boolean => ts >= period.start && ts <= period.end;
   const live = (items: Item[]): Item[] => items.filter((i) => !isMuted(i.chatId));
@@ -119,11 +122,13 @@ export async function buildDigest(
     .sort((a, b) => a.ts - b.ts);
 
   const sections: string[] = [];
-  const section = (head: string, lines: string[]): void => { if (lines.length) sections.push([head, ...lines].join('\n')); };
+  const section = (head: string, lines: string[], count?: number): void => {
+    if (lines.length) sections.push([count === undefined ? head : `${head} (${count})`, ...lines].join('\n'));
+  };
 
-  section('*Waiting on you*', waiting.map(itemLine)); // listItems is ordered oldest first
-  section('*New leads*', leads.map(itemLine));
-  section('*Replies you were expecting*', expected.map(itemLine));
+  section('📌 *WAITING ON YOU*', waiting.map(itemLine), waiting.length); // listItems is ordered oldest first
+  section('🎯 *NEW LEADS*', leads.map(itemLine), leads.length);
+  section('↩️ *REPLIES YOU WERE EXPECTING*', expected.map(itemLine), expected.length);
 
   const elseLines: string[] = [];
   if (llmMsgs.length) {
@@ -143,15 +148,15 @@ export async function buildDigest(
   for (const m of [...mediaMsgs].sort((a, b) => a.ts - b.ts)) {
     const c = chatOf(m.chatId);
     const { link } = pointerParts({ id: m.chatId, type: c?.type ?? m.chatType, name: c?.name ?? null, phoneJid: phoneOf(m.chatId) }, m.ts, profile.timezone);
-    elseLines.push(`• ${chatLabel(m.chatId, m)} sent ${/^[aeiou]/.test(m.mediaType!) ? 'an' : 'a'} ${m.mediaType} at ${hhmm(m.ts, profile.timezone)} — open chat${link ? ` ${link}` : ''}`);
+    elseLines.push(`📎 *${chatLabel(m.chatId, m)}* sent ${/^[aeiou]/.test(m.mediaType!) ? 'an' : 'a'} ${m.mediaType} at ${hhmm(m.ts, profile.timezone)} — open chat${link ? ` ${link}` : ''}`);
   }
-  section('*Everything else*', elseLines);
-  section('*Gone stale*', stale.map(itemLine));
+  section('💬 *EVERYTHING ELSE*', elseLines);
+  section('🕸️ *GONE STALE*', stale.map(itemLine), stale.length);
 
   const head: string[] = [];
   if (profile.trial) head.push('🧪 Trial digest — reply with corrections anytime.');
-  if (opts.windowLabel) head.push(`Digest for ${opts.windowLabel}.`);
   if (opts.catchingUp) head.push('⏳ Still catching up on history.');
-  const body = sections.length ? sections.join('\n\n') : `Nothing new since ${formatWhen(period.start, profile.timezone)}.`;
-  return splitForWhatsApp([...head, ...(head.length ? [''] : []), body].join('\n'));
+  head.push(opts.windowLabel ? `📅 *Digest for ${opts.windowLabel}*` : `📅 *Digest · ${formatWhen(now, profile.timezone)}*`);
+  const body = sections.length ? sections : [`✅ Nothing new since ${formatWhen(period.start, profile.timezone)}.`];
+  return splitForWhatsApp([head.join('\n'), ...body].join(`\n${SEPARATOR}\n`));
 }
