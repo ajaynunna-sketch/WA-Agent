@@ -49,14 +49,17 @@ describe('buildDigest', () => {
     insertItem(db, { chatId: OTHER, sourceMessageId: e.id, kind: 'expected_reply', summary: 'quote reply', openedAt: e.ts });
     const sid = insertItem(db, { chatId: OTHER, sourceMessageId: s.id, kind: 'request', summary: 'old thing', openedAt: s.ts });
     markItemStale(db, sid, NOW - H);
+    const o = msg(db, { chatId: OTHER, senderJid: OTHER, text: 'please call me back', ts: NOW - 4 * H });
+    insertItem(db, { chatId: OTHER, sourceMessageId: o.id, kind: 'request', summary: 'call back', openedAt: o.ts });
+    msg(db, { chatId: DM, text: null, mediaType: 'document', ts: NOW - 90 * 60_000 });
     msg(db, { chatId: OTHER, senderJid: OTHER, text: 'random chatter', ts: NOW - H });
     llm.queueText('• something else');
     const built = await buildDigest({ db, llm, profile, now: NOW }, period);
     const out = built.chunks.join('\n');
-    expect(built.entries.map((e) => e.n)).toEqual([1, 2, 3, 4, 5]);
+    expect(built.entries.map((e) => e.n)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(built.entries[0]!.itemId).not.toBeNull();
     expect(built.entries[0]!.line).toContain('1. *Sharma · SEO group* — asked for keyword report');
-    const idx = ['📌 *WAITING ON YOU* (2)', '🎯 *NEW LEADS* (1)', '↩️ *REPLIES YOU WERE EXPECTING* (1)', '💬 *EVERYTHING ELSE*', '🕸️ *GONE STALE* (1)'].map((h) => out.indexOf(h));
+    const idx = ['📌 *WAITING ON YOU* (2)', '🎯 *NEW LEADS* (1)', '↩️ *REPLIES YOU WERE EXPECTING* (1)', '📋 *OTHER REQUESTS* (1)', '💬 *EVERYTHING ELSE*', '🕸️ *GONE STALE* (1)'].map((h) => out.indexOf(h));
     expect(idx.every((i) => i >= 0)).toBe(true);
     expect([...idx].sort((x, y) => x - y)).toEqual(idx);
     expect(out.indexOf('asked for keyword report')).toBeLessThan(out.indexOf('wants invoice'));
@@ -66,7 +69,10 @@ describe('buildDigest', () => {
     expect(out).toMatch(/^📅 \*Digest · \d{1,2} \w{3}, \d\d:\d\d\*$/m);
     expect(out).toContain('3. *Random Co* — enquiry for SEO');
     expect(out).toContain('4. *Random Co* — quote reply');
-    expect(out).toContain('5. *Random Co* — old thing');
+    expect(out).toContain('5. *Random Co* — call back');
+    expect(out).toMatch(/6\. 📎 \*Mr Sharma\* sent a document/);
+    expect(out).toContain('7. *Random Co* — old thing');
+    expect(built.entries[5]!.itemId).toBeNull();
     expect(out).toContain('• something else'); // LLM bullets are not numbered
     expect(llm.calls[0]!.priority).toBe('digest');
     expect(llm.calls[0]!.user).not.toContain('enquiry'); // listed items' sources excluded (the lead msg text is "hello")
@@ -118,15 +124,19 @@ describe('buildDigest', () => {
     expect(out2).toContain('(Summary unavailable right now.)');
   });
 
-  it('non-client open requests feed Everything else', async () => {
+  it('non-client open requests are numbered under OTHER REQUESTS, not summarised by the LLM', async () => {
     const { db, llm, profile } = setup();
     const m = msg(db, { chatId: OTHER, senderJid: OTHER, text: 'please call me', ts: NOW - 3 * DAY });
-    insertItem(db, { chatId: OTHER, sourceMessageId: m.id, kind: 'request', summary: 'call back', openedAt: m.ts });
-    llm.queueText('• Random Co wants a call');
-    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).chunks.join('\n');
+    const id = insertItem(db, { chatId: OTHER, sourceMessageId: m.id, kind: 'request', summary: 'call back', openedAt: m.ts });
+    msg(db, { chatId: OTHER, senderJid: OTHER, text: 'random chatter', ts: NOW - H });
+    llm.queueText('• chatter');
+    const built = await buildDigest({ db, llm, profile, now: NOW }, period);
+    const out = built.chunks.join('\n');
     expect(out).not.toContain('WAITING ON YOU');
-    expect(out).toContain('Random Co wants a call');
-    expect(llm.calls[0]!.user).toContain('please call me');
+    expect(out).toContain('📋 *OTHER REQUESTS* (1)\n1. *Random Co* — call back');
+    expect(built.entries).toEqual([expect.objectContaining({ n: 1, itemId: id, messageId: m.id, chatId: OTHER })]);
+    expect(llm.calls[0]!.user).not.toContain('please call me');
+    expect(llm.calls[0]!.user).toContain('random chatter');
   });
 });
 

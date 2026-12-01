@@ -92,13 +92,12 @@ describe('app', () => {
 
     // digest now
     const before = s.wa.sent.length;
-    s.llm.queueText('Asha asked for the keyword report.');
     s.self('digest now');
     await app.idle();
     const digest = s.wa.sent.slice(before).join('\n');
     expect(digest).toContain('🧪 Trial digest');
     expect(digest).toContain('⏳ Still catching up on history.');
-    expect(s.wa.sent.at(-1)).toContain('Asha asked for the keyword report.'); // the digest is the reply
+    expect(s.wa.sent.at(-1)).toContain('📋 *OTHER REQUESTS* (1)\n1. *911111111111* — Send keyword report by Friday'); // the digest is the reply
 
     // a question
     s.llm.queueJson({ kind: 'question' });
@@ -110,10 +109,10 @@ describe('app', () => {
     expect(s.wa.sent.at(-1)).toContain('You owe Asha the keyword report [1].');
     expect(s.wa.sent.at(-1)).toContain('Sources:');
 
-    // "digest now" was a shortcut (no LLM call); the question went through the understand step
+    // "digest now" was a shortcut (no LLM call); the understand step saw the digest's numbered items
     expect(s.llm.calls.some((c) => c.user.includes('digest now'))).toBe(false);
     const understandCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
-    expect(understandCalls[0]!.user).toContain('Digest entries (numbered):');
+    expect(understandCalls[0]!.user).toContain('1: "*911111111111* — Send keyword report by Friday');
 
     // a setting is parsed with the last agent message as context
     s.llm.queueJson({ kind: 'setting' });

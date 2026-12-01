@@ -7,6 +7,7 @@ import { ProfileSchema, saveProfile, type Profile } from '../../src/profile/prof
 import { getChat, insertDigest, insertItem, listItems, upsertChat, upsertMessage } from '../../src/db/repo.js';
 import { makeMsg } from '../fakes.js';
 import { parseCommand, executeCommand, type Command } from '../../src/commands/commands.js';
+import { LlmFormatError } from '../../src/llm/client.js';
 import { FakeLlm, FakeWa } from '../fakes.js';
 
 const NOW = 1_800_000_000_000;
@@ -45,6 +46,13 @@ describe('parseCommand', () => {
     expect(llm.calls[0]!.priority).toBe('ask');
     llm.queueJson({ type: 'bogus' });
     expect(await parseCommand(llm, 'hmm', null)).toEqual({ type: 'not_a_command' });
+  });
+  it('maps a format error to not_a_command but rethrows transport errors', async () => {
+    const llm = new FakeLlm();
+    llm.failNext(new LlmFormatError('bad twice'));
+    expect(await parseCommand(llm, 'hmm', null)).toEqual({ type: 'not_a_command' });
+    llm.failNext(new TypeError('fetch failed'));
+    await expect(parseCommand(llm, 'hmm', null)).rejects.toThrow('fetch failed');
   });
   it('JSON-quotes untrusted text', async () => {
     const llm = new FakeLlm();

@@ -2,7 +2,7 @@ import type { Db } from '../db/schema.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
-import { chatPhoneJid, type DigestEntry, getChat, getMessage, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { chatPhoneJid, type DigestEntry, getChat, listChats, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
 import { buildDigestPrompt } from '../llm/prompts.js';
@@ -109,7 +109,7 @@ export async function buildDigest(
   const expected = live(listItems(db, { status: 'open', kind: 'expected_reply', since: period.start })).filter((i) => i.openedAt <= period.end);
   const stale = live(listItems(db, { status: 'stale' })).filter((i) => i.closedAt !== null && inPeriod(i.closedAt) && inWindow(i));
 
-  const listedSources = new Set([...waiting, ...leads, ...expected, ...stale].map((i) => i.sourceMessageId));
+  const listedSources = new Set([...waiting, ...leads, ...expected, ...otherRequests, ...stale].map((i) => i.sourceMessageId));
 
   // Period activity, split into media lines (client/tracked chats) and LLM input.
   // Muted chats (profile list + chats of people labelled muted) are left out in SQL, before the limit.
@@ -118,15 +118,7 @@ export async function buildDigest(
     .filter((m) => !m.fromMe && !isMuted(m.chatId));
   const mediaMsgs = recent.filter((m) => m.mediaType && isPriority(m.chatId) && !listedSources.has(m.id));
   const mediaIds = new Set(mediaMsgs.map((m) => m.id));
-  const flagged = new Map<string, string>(); // messageId -> item summary
-  const extra: NormalizedMessage[] = [];
-  const seen = new Set(recent.map((m) => m.id));
-  for (const i of otherRequests) {
-    flagged.set(i.sourceMessageId, i.summary);
-    const m = getMessage(db, i.sourceMessageId);
-    if (m && !seen.has(m.id)) { extra.push(m); seen.add(m.id); }
-  }
-  const llmMsgs = [...recent, ...extra]
+  const llmMsgs = recent
     .filter((m) => !listedSources.has(m.id) && !mediaIds.has(m.id))
     .sort((a, b) => b.ts - a.ts)
     .slice(0, MAX_LLM_MESSAGES)
@@ -140,13 +132,15 @@ export async function buildDigest(
   section('📌 *WAITING ON YOU*', waiting.map(itemLine), waiting.length); // listItems is ordered oldest first
   section('🎯 *NEW LEADS*', leads.map(itemLine), leads.length);
   section('↩️ *REPLIES YOU WERE EXPECTING*', expected.map(itemLine), expected.length);
+  // Open requests from other chats are numbered too, so the owner can act on them.
+  section('📋 *OTHER REQUESTS*', otherRequests.map(itemLine), otherRequests.length);
 
   const elseLines: string[] = [];
   if (llmMsgs.length) {
     const lines = llmMsgs.map((m) => JSON.stringify({
       chat: chatLabel(m.chatId, m), sender: labelFor(profile, m.senderJid)?.name ?? m.senderName ?? 'unknown',
       time: formatWhen(m.ts, profile.timezone), text: m.text ?? m.mediaCaption ?? '',
-      media: m.mediaType ?? undefined, flaggedRequest: flagged.get(m.id),
+      media: m.mediaType ?? undefined,
     }));
     const p = buildDigestPrompt(profile, lines, BULLETS[profile.digest.maxLength]);
     try {

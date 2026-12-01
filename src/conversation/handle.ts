@@ -2,12 +2,12 @@
 // Order: pending clarification → shortcut (no LLM) → understand (one small LLM call) → dispatch.
 import type { Db } from '../db/schema.js';
 import type { NormalizedMessage } from '../types.js';
-import { clearPendingActions } from '../db/repo.js';
+import { clearPendingActions, digestEntries, getDigest, isSentByAgent } from '../db/repo.js';
 import { answerQuestion } from '../ask/answer.js';
 import { executeCommand, parseCommand, type Command, type CommandDeps } from '../commands/commands.js';
 import { matchShortcut, type ItemVerb } from './shortcuts.js';
-import { currentDigestRef, matchEntriesByText, type DigestRef } from './references.js';
-import { CLARIFY_TTL_MS, askClarification, pendingClarification, resolveChoice, type ClarifyOption } from './clarify.js';
+import { contentWords, currentDigestRef, matchEntriesByText, type DigestRef } from './references.js';
+import { CLARIFY_TTL_MS, askClarification, pendingClarification, resolveChoice, type Clarification, type ClarifyOption } from './clarify.js';
 import { executeItemAction } from './item-actions.js';
 import { understand, type Understanding } from './understand.js';
 import { learnFeedback } from './feedback.js';
@@ -40,7 +40,16 @@ interface Turn {
   quotedText: string | null;
   /** A clarification was pending when this message arrived. */
   wasPending: boolean;
+  /** Set when this turn's reply is a clarifying question. */
+  clarified?: boolean;
 }
+
+/** Words that name an action or a label, not which item is meant ("I replied to Kumar" is about Kumar). */
+const ACTION_WORDS = new Set([
+  'done', 'handled', 'sorted', 'replied', 'reply', 'closed', 'finished', 'complete', 'completed',
+  'lead', 'leads', 'request', 'requests', 'urgent', 'spam', 'ignore', 'genuine', 'not', 'important',
+  'mark', 'marked', 'item', 'one',
+]);
 
 const plainLine = (line: string): string =>
   line.replace(/^\s*\d+\.\s*/, '').replace(/_\([^)]*\)_\s*$/u, '').replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
@@ -50,6 +59,7 @@ function clarify(turn: Turn, question: string, options: ClarifyOption[], extra?:
   const prev = lastAsked.get(db);
   const again = turn.wasPending || (prev !== undefined && turn.now - prev <= CLARIFY_TTL_MS);
   lastAsked.set(db, turn.now);
+  turn.clarified = true;
   const parts = [askClarification(db, turn.now, question, options)];
   if (extra) parts.push(extra);
   if (again) parts.push('', HELP_TEXT);
@@ -103,6 +113,12 @@ function unclear(turn: Turn, u: Understanding): string {
   return clarify(turn, 'I\'m not sure what you mean. Did you want to:', options.length ? options : fallbackOptions(turn.text), HELP_LINE);
 }
 
+function refById(turn: Turn, digestId: number): DigestRef | null {
+  const d = getDigest(turn.deps.db, digestId);
+  if (!d) return refFor(turn);
+  return { digestId: d.id, sentAt: d.sentAt, entries: digestEntries(turn.deps.db, d.id), quoted: false };
+}
+
 function refFor(turn: Turn): DigestRef | null {
   return currentDigestRef(turn.deps.db, turn.quotedId);
 }
@@ -119,8 +135,16 @@ function quotedEntry(ref: DigestRef, quotedText: string | null): number | null {
   return hits.length === 1 ? hits[0]!.n : null;
 }
 
+function ask(turn: Turn, text: string): Promise<string> {
+  const { deps } = turn;
+  return answerQuestion({ db: deps.db, llm: deps.llm, profile: deps.getProfile(), now: deps.now }, text,
+    turn.quotedText ? { context: turn.quotedText } : {});
+}
+
 async function itemAction(turn: Turn, ref: DigestRef | null, numbers: number[], verb: ItemVerb): Promise<string> {
   if (!ref) return NO_DIGEST_REPLY;
+  // A digest without numbered items: treat the message as a question rather than a dead end.
+  if (ref.entries.length === 0) return ask(turn, verb.kind === 'question' ? verb.text : turn.text);
   return executeItemAction({ ...turn.deps, now: turn.now }, ref, numbers, verb);
 }
 
@@ -151,8 +175,7 @@ async function questionAction(turn: Turn, text: string): Promise<string> {
   const ref = turn.quotedId ? refFor(turn) : null;
   const n = ref ? quotedEntry(ref, turn.quotedText) : null;
   if (ref && n !== null) return itemAction(turn, ref, [n], { kind: 'question', text });
-  return answerQuestion({ db: deps.db, llm: deps.llm, profile: deps.getProfile(), now: deps.now }, text,
-    turn.quotedText ? { context: turn.quotedText } : {});
+  return ask(turn, text);
 }
 
 async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
@@ -161,7 +184,11 @@ async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
     case 'digest':
       await deps.runDigestNow(action.sinceHours !== undefined ? { sinceHours: action.sinceHours } : {});
       return ''; // the digest itself is the reply
-    case 'items': return itemAction(turn, refFor(turn), action.numbers, action.verb);
+    case 'items': {
+      // Numbers from a clarification belong to the digest its options were built from.
+      const ref = action.digestId !== undefined ? refById(turn, action.digestId) : refFor(turn);
+      return itemAction(turn, ref, action.numbers, action.verb);
+    }
     case 'question': return questionAction(turn, action.text);
     case 'feedback': return feedbackAction(turn, action.text);
     case 'setting': return settingAction(turn, action.text);
@@ -180,20 +207,26 @@ function verbFrom(u: Understanding, text: string): ItemVerb {
   return { kind: 'show' };
 }
 
+/** The message minus action and label words, so only words naming the item are matched. */
+function descriptiveText(text: string, label: string | undefined): string {
+  const drop = new Set([...ACTION_WORDS, ...contentWords(label ?? '')]);
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !drop.has(w)).join(' ');
+}
+
 async function itemsByUnderstanding(turn: Turn, ref: DigestRef | null, u: Understanding): Promise<string> {
   if (!ref) return NO_DIGEST_REPLY;
   const verb = verbFrom(u, turn.text);
   if (u.items.length) return itemAction(turn, ref, u.items, verb);
   const quoted = quotedEntry(ref, turn.quotedText);
   if (quoted !== null) return itemAction(turn, ref, [quoted], verb);
-  if (ref.entries.length === 0) return "That digest doesn't have any numbered items.";
-  const matches = matchEntriesByText(ref, turn.text);
+  if (ref.entries.length === 0) return ask(turn, turn.text);
+  const matches = matchEntriesByText(ref, descriptiveText(turn.text, u.label));
   if (matches.length === 1) return itemAction(turn, ref, [matches[0]!.n], verb);
   const pool = matches.length ? matches : ref.entries;
   const question = matches.length ? 'Which one do you mean?' : 'I couldn\'t tell which item you mean. Is it one of these?';
   return clarify(turn, question, pool.map((e) => ({
     label: plainLine(e.line),
-    action: { t: 'items', numbers: [e.n], verb },
+    action: { t: 'items', numbers: [e.n], verb, digestId: ref.digestId },
   })));
 }
 
@@ -222,7 +255,17 @@ export async function handleOwnerMessage(deps: ConversationDeps, m: NormalizedMe
   const text = (m.text ?? m.mediaCaption ?? '').trim();
   if (!text) return '';
   const pending = pendingClarification(deps.db, now);
-  const turn: Turn = { deps, now, text, quotedId: m.quotedId, quotedText: m.quotedText ?? null, wasPending: pending !== null };
+  // Quoted text is used only when it quotes one of our own messages (a digest, an answer).
+  const quotedText = m.quotedId && isSentByAgent(deps.db, m.quotedId) ? m.quotedText ?? null : null;
+  const turn: Turn = { deps, now, text, quotedId: m.quotedId, quotedText, wasPending: pending !== null };
+  const reply = await respond(turn, pending);
+  // "Second clarification in a row" only counts clarifications with nothing else in between.
+  if (!turn.clarified) lastAsked.delete(deps.db);
+  return reply;
+}
+
+async function respond(turn: Turn, pending: Clarification | null): Promise<string> {
+  const { deps, now, text } = turn;
   const sc = matchShortcut(text, { now, timezone: deps.getProfile().timezone, clarificationPending: pending !== null });
 
   // 1. An answer to the pending clarification.
@@ -245,7 +288,8 @@ export async function handleOwnerMessage(deps: ConversationDeps, m: NormalizedMe
     }
     if (chosen) {
       clearPendingActions(deps.db);
-      return runAction({ ...turn, wasPending: false }, chosen);
+      turn.wasPending = false; // the clarification was answered
+      return runAction(turn, chosen);
     }
   }
 

@@ -2,7 +2,7 @@ import type { ItemVerb } from './shortcuts.js';
 
 export type OwnerAction =
   | { t: 'digest'; sinceHours?: number }
-  | { t: 'items'; numbers: number[]; verb: ItemVerb }
+  | { t: 'items'; numbers: number[]; verb: ItemVerb; digestId?: number } // digestId: set when the numbers belong to a specific digest
   | { t: 'question'; text: string }
   | { t: 'feedback'; text: string }
   | { t: 'setting'; text: string } // parsed with the existing parseCommand

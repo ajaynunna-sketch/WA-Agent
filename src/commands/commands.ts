@@ -6,6 +6,7 @@ import {
   trackGroup, untrackGroup, type Profile,
 } from '../profile/profile.js';
 import { buildCommandPrompt } from '../llm/prompts.js';
+import { LlmFormatError } from '../llm/client.js';
 import { resolveClient } from '../ask/answer.js';
 import {
   clearPendingActions, closeItem, deleteUndo, getChat, getMessage, insertPendingAction, insertUndo, lastDigest,
@@ -79,8 +80,10 @@ export async function parseCommand(llm: LlmClient, text: string, lastAgentMessag
   try {
     const { system, user } = buildCommandPrompt(text, lastAgentMessage === null ? null : parserContext(lastAgentMessage));
     return await llm.json({ system, user, schema: CommandSchema, priority: 'ask', size: 'small' });
-  } catch {
-    return { type: 'not_a_command' };
+  } catch (e) {
+    // Unusable model output is "not a command"; a model that can't be reached is the caller's to report.
+    if (e instanceof LlmFormatError || e instanceof z.ZodError) return { type: 'not_a_command' };
+    throw e;
   }
 }
 
