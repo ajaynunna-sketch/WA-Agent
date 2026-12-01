@@ -366,6 +366,13 @@ describe('corrections fix the item', () => {
     expect(s.profile.examples).toHaveLength(1);
   });
 
+  it('"not a lead" on a request is learned only (new labelAction semantics)', async () => {
+    const { s, ids } = withDigest([{ chat: RC, kind: 'request', summary: 'Send the price list', text: 'price list pls' }]);
+    await run(s, { type: 'correction', excerpt: 'Send the price list', label: 'not a lead' });
+    expect(item(s, ids[0]!)).toMatchObject({ status: 'open', kind: 'request' });
+    expect(s.profile.examples).toHaveLength(1);
+  });
+
   it('items not in the last digest, or no match, only learn the example', async () => {
     const { s, ids } = withDigest([{ chat: RC, kind: 'lead', summary: 'Enquiry for SEO services', text: 'seo?' }], ['• something unrelated']);
     expect(await run(s, { type: 'correction', excerpt: 'Enquiry for SEO services', label: 'not a lead' })).toMatch(/^Done: learned that "Enquiry for SEO services" is not a lead\. Reply/);

@@ -101,13 +101,13 @@ const groupLists = new WeakMap<Db, Map<number, { id: string; name: string }>>();
 
 // ---------- helpers ----------
 
-const clean = (s: string, max = 60): string => s.replace(/\s+/g, ' ').trim().slice(0, max);
+export const clean = (s: string, max = 60): string => s.replace(/\s+/g, ' ').trim().slice(0, max);
 const digitsOf = (s: string): string => s.replace(/\D/g, '');
 const jidName = (p: Profile, jid: string): string =>
   p.trackedGroups.find((g) => g.jid === jid)?.name
   ?? p.people.find((x) => `${digitsOf(x.phone)}@s.whatsapp.net` === jid)?.name
   ?? jid.split('@')[0]!;
-const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
+export const DONE = (d: string): string => `Done: ${d}. Reply "undo" to revert.`;
 const NOOP = "Nothing to change — that's already done.";
 const PLEASE_LIST = 'Please send "list my groups" first.';
 
@@ -126,7 +126,7 @@ type UndoOp =
   | { k: 'digest'; times: string[]; maxLength: 'short' | 'medium' | 'long' }
   | { k: 'trackedGroup'; jid: string; prev: Profile['trackedGroups'][number] | null }
   | { k: 'trial'; prev: boolean };
-interface UndoPayload { ops?: UndoOp[]; chats?: ChatSnap[]; reopen?: number[]; kinds?: { id: number; kind: ItemKind }[]; digest?: boolean }
+export interface UndoPayload { ops?: UndoOp[]; chats?: ChatSnap[]; reopen?: number[]; kinds?: { id: number; kind: ItemKind }[]; digest?: boolean }
 
 function applyUndoOp(p: Profile, op: UndoOp): Profile {
   switch (op.k) {
@@ -164,19 +164,39 @@ type PendingOp =
   | { t: 'close'; ids: number[] };
 interface PendingPayload { description: string; op: PendingOp }
 
-const KIND_NAMES: Record<ItemKind, string> = { request: 'a request', lead: 'a lead', expected_reply: 'an expected reply' };
+export const KIND_NAMES: Record<ItemKind, string> = { request: 'a request', lead: 'a lead', expected_reply: 'an expected reply' };
+
+const KIND_WORDS: Record<ItemKind, string> = {
+  lead: 'lead|enquiry|inquiry|prospect',
+  expected_reply: String.raw`(?:expected|awaited)(?:\s+repl\w*)?|repl(?:y|ies)|answer`,
+  request: 'request|task|todo|to do|action',
+};
+const KINDS = Object.keys(KIND_WORDS) as ItemKind[];
+const NEGATED = (k: ItemKind): RegExp =>
+  new RegExp(String.raw`\b(?:not|no|isn'?t|aren'?t|wasn'?t|never)\s+(?:an?\s+|the\s+|really\s+|actually\s+)?(?:${KIND_WORDS[k]})\b`, 'g');
+const POSITIVE = (k: ItemKind): RegExp => new RegExp(String.raw`\b(?:${KIND_WORDS[k]})\b`);
 
 /**
- * What a correction label means for the matched item: 'close' when it says the item is not
- * actionable ("not a lead", "spam"), a kind when it names one, else null (leave the item alone).
+ * What an owner's label means for an item of `targetKind`: a kind named positively relabels it
+ * ("isn't a request, it's a lead" → lead); spam/ignore/junk/irrelevant, or a negation of the item's
+ * own kind ("not a lead" on a lead), closes it; anything else ("urgent", "not urgent", "not a lead"
+ * on a request) is learned only (null).
  */
-function labelAction(label: string): ItemKind | 'close' | null {
-  const l = label.toLowerCase();
-  if (/\b(not|no|isn'?t|never|ignore|spam|none|nothing|junk|irrelevant)\b/.test(l)) return 'close';
-  if (/\b(lead|enquiry|inquiry|prospect)\b/.test(l)) return 'lead';
-  if (/\b(expected|awaited|reply|answer)\b/.test(l)) return 'expected_reply';
-  if (/\b(request|task|todo|to do|action)\b/.test(l)) return 'request';
-  return null;
+export function labelAction(label: string, targetKind: ItemKind): ItemKind | 'close' | null {
+  const l = label.toLowerCase().replace(/[‘’]/g, "'");
+  if (/\b(?:spam|ignore|junk|irrelevant)\b/.test(l)) return 'close';
+  const rest = KINDS.reduce((acc, k) => acc.replace(NEGATED(k), ' '), l);
+  const positive = KINDS.filter((k) => POSITIVE(k).test(rest));
+  if (positive.length) return positive.includes(targetKind) ? targetKind : positive[0]!;
+  return NEGATED(targetKind).test(l) ? 'close' : null;
+}
+
+const KIND_LABELS: Record<ItemKind, string> = { request: 'request', lead: 'lead', expected_reply: 'expected reply' };
+/** The label stored with a learned example; "not a lead" on a request becomes "request, not a lead". */
+export function exampleLabel(label: string, targetKind: ItemKind): string {
+  const l = label.toLowerCase().replace(/[‘’]/g, "'");
+  const negatesOther = KINDS.some((k) => k !== targetKind && new RegExp(NEGATED(k).source).test(l));
+  return negatesOther && !labelAction(label, targetKind) ? `${KIND_LABELS[targetKind]}, ${label}` : label;
 }
 
 const normWords = (t: string): string[] => t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -210,12 +230,17 @@ function correctionMatches(db: Db, excerpt: string): Item[] {
   });
 }
 
+/** One undo entry per owner message. */
+export function logUndoEntry(deps: CommandDeps, now: number, u: UndoPayload): void {
+  insertUndo(deps.db, now, u);
+}
+
 function snapChat(db: Db, id: string): ChatSnap {
   const c = getChat(db, id);
   return c ? { id, tracked: c.tracked, client: c.client, purpose: c.purpose } : { id, absent: true };
 }
 
-function commit(deps: CommandDeps, p: Profile): void {
+export function commit(deps: CommandDeps, p: Profile): void {
   saveProfile(deps.profilePath, p);
   deps.setProfile(p);
 }
@@ -241,7 +266,7 @@ function resolveTarget(deps: CommandDeps, target: string): { jid: string } | { e
   return { error: ask };
 }
 
-function stash(deps: CommandDeps, now: number, description: string, op: PendingOp): string {
+export function stash(deps: CommandDeps, now: number, description: string, op: PendingOp): string {
   clearPendingActions(deps.db); // one pending at a time: this replaces any pending clarification
   insertPendingAction(deps.db, now, { description, op } satisfies PendingPayload);
   return `About to ${description}. Reply "yes" to confirm.`;
@@ -252,7 +277,7 @@ function stash(deps: CommandDeps, now: number, description: string, op: PendingO
 export async function executeCommand(deps: CommandDeps, cmd: Command, now: number): Promise<string> {
   const { db } = deps;
   const p = deps.getProfile();
-  const logUndo = (u: UndoPayload): void => { insertUndo(db, now, u); };
+  const logUndo = (u: UndoPayload): void => logUndoEntry(deps, now, u);
 
   switch (cmd.type) {
     case 'not_a_command':
@@ -278,7 +303,7 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       let fixed = '';
       const target = matches[0];
       if (target) {
-        const kind = labelAction(label);
+        const kind = labelAction(label, target.kind);
         if (kind === 'close') {
           closeItem(db, target.id, 'command', now);
           undo.reopen = [target.id];

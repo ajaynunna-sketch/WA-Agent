@@ -119,7 +119,7 @@ export function chatIdsForClient(db: Db, profile: Profile, clientName: string): 
   return resolveClient(db, profile, clientName).ids;
 }
 
-function senderOf(m: NormalizedMessage, profile: Profile): string {
+export function senderOf(m: NormalizedMessage, profile: Profile): string {
   return labelFor(profile, m.senderJid)?.name ?? m.senderName
     ?? (m.fromMe ? 'You' : m.senderJid.endsWith('@lid') ? 'unknown' : jidDigits(m.senderJid) || m.senderJid);
 }
@@ -127,10 +127,11 @@ function senderOf(m: NormalizedMessage, profile: Profile): string {
 export async function answerQuestion(
   deps: { db: Db; llm: LlmClient; profile: Profile; now?: () => number },
   question: string,
+  opts: { scopeChatIds?: string[]; sourceMessageIds?: string[]; context?: string } = {},
 ): Promise<string> {
   const { db, llm, profile } = deps;
   const now = (deps.now ?? Date.now)();
-  const ip = buildAskIntentPrompt(profile, question);
+  const ip = buildAskIntentPrompt(profile, question, opts.context);
   let intent: z.infer<typeof Intent>;
   try {
     intent = await llm.json({ ...ip, schema: Intent, priority: 'ask', size: 'small' });
@@ -140,8 +141,8 @@ export async function answerQuestion(
   }
 
   const client = intent.client?.trim() || null;
-  let scope: string[] | undefined;
-  if (client) {
+  let scope: string[] | undefined = opts.scopeChatIds?.length ? opts.scopeChatIds : undefined;
+  if (client && !scope) {
     const r = resolveClient(db, profile, client);
     if ('ambiguous' in r) {
       return `I found more than one match for "${client}": ${r.ambiguous.join(', ')}. Which one did you mean?`;
@@ -177,6 +178,13 @@ export async function answerQuestion(
     if (prev) { prev.note ??= e.note; return; }
     if (gathered.size < MAX_SOURCES) gathered.set(e.m.id, { ...e });
   };
+  // Scoped sources (the items the owner is asking about, plus what followed them) come first.
+  for (const id of opts.sourceMessageIds ?? []) {
+    const m = getMessage(db, id);
+    if (!m) continue;
+    add({ m });
+    for (const a of messagesAfter(db, m.chatId, m.ts, 3)) add({ m: a });
+  }
   // Priority: newest messages first so a fresh short reply is never crowded out, then hits, then follow-ups.
   recents.slice(0, 4).forEach((m) => add({ m }));
   hits.forEach(add);
@@ -197,7 +205,7 @@ export async function answerQuestion(
     line: JSON.stringify({ chat: l.name, sender: l.sender, time: l.when, text: l.body || undefined, media: picked[i]!.m.mediaType ?? undefined }),
     note: picked[i]!.note,
   }));
-  const ap = buildAnswerPrompt(profile, question, srcs);
+  const ap = buildAnswerPrompt(profile, question, srcs, opts.context);
   const answer = (await llm.text({ ...ap, priority: 'ask', size: 'large' })).trim();
   const block = lines.map((l) => `[${l.n}] ${l.name} · ${l.sender} · ${l.when}${l.link ? ` · ${l.link}` : ''}${l.media}`);
   return `${answer}\n\nSources:\n${block.join('\n')}`;
