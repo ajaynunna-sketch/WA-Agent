@@ -20,7 +20,7 @@ import { HELP_TEXT } from './help.js';
 import type { OwnerAction } from './types.js';
 import type { IntentMatch, IntentMatcher } from './intents.js';
 import { INTENT_BANK, type IntentId } from './intent-bank.js';
-import { namedNumbers, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
+import { andList, namedNumbers, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
 
 export type { OwnerAction } from './types.js';
 
@@ -69,8 +69,21 @@ const declined = new WeakMap<Db, { text: string; at: number }>();
 const DESCRIBE = new Map<IntentId, string>(INTENT_BANK.map((b) => [b.id, b.describe]));
 /** Intents never asked about with "I think you want to …": a question is answered, yes/no fall through. */
 const NO_CHECK: ReadonlySet<IntentId> = new Set(['question', 'confirm', 'cancel']);
-/** Free-text intents: any wording fits them, so a declined check's words are never learned under them. */
-const FREE_TEXT: ReadonlySet<IntentId> = new Set(['question', 'about_me', 'teach_rule']);
+/**
+ * Never learned from a correction: free-text intents (any wording fits them), and quick look-ups the owner
+ * often sends right after a "no" just to look around (help, list my groups, what have you learned, undo).
+ */
+const NEVER_LEARN: ReadonlySet<IntentId> = new Set(['question', 'about_me', 'teach_rule', 'help', 'list_groups', 'show_learned', 'undo']);
+/** Words that turn a yes into something else ("haan but rule 3", "ok not now"). */
+const YES_BUT = /\b(?:but|not|par|lekin|magar|kaani|aana|ana)\b/i;
+/** A loosely-worded yes is taken as yes to a pending destructive action only when it is short and plain. */
+const plainYes = (text: string): boolean => {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  return words.length <= 3 && !/\d/.test(text) && !YES_BUT.test(text);
+};
+/** A message shaped like a question: a "?" or a question word first. */
+const QUESTION_START = /^\s*(?:what|what's|whats|who|whom|whose|when|where|why|how|which|did|does|do|is|are|was|were|has|have|had|can|could|will|would|should)\b/i;
+const looksLikeQuestion = (text: string): boolean => text.includes('?') || QUESTION_START.test(text);
 
 interface Turn {
   deps: ConversationDeps;
@@ -341,7 +354,7 @@ async function learnDeclined(turn: Turn, intent: IntentId | null): Promise<void>
   const words = turn.declined;
   if (!intent || !words || !turn.deps.intents) return;
   turn.declined = null;
-  if (FREE_TEXT.has(intent)) return;
+  if (NEVER_LEARN.has(intent)) return;
   await turn.deps.intents.learn(intent, words);
 }
 
@@ -357,15 +370,33 @@ async function intentAction(turn: Turn, m: IntentMatch | null): Promise<string |
   const { deps } = turn;
   if (!m || m.decision === 'none') return null;
   if (m.decision === 'check' && NO_CHECK.has(m.intent)) return null;
-  const r = await toAction(m.intent, turn.text, { llm: deps.llm, now: turn.now, timezone: deps.getProfile().timezone });
+  // A destructive action waiting for a yes takes only a plain yes: "haan but rule 3 not 2" is not one.
+  if (m.intent === 'confirm' && !plainYes(turn.text)) {
+    const row = latestPendingAction<{ kind?: string; description?: string }>(deps.db);
+    if (row && row.payload.kind !== 'clarify' && row.payload.description && turn.now - row.createdAt <= PENDING_TTL_MS) {
+      return `Reply yes to ${row.payload.description}, or no.`;
+    }
+  }
+  // The model often reads a question with a time window as a digest request: answer it as asked.
+  if (m.intent === 'digest_now' && !wantsDigest(turn.text) && looksLikeQuestion(turn.text)) {
+    return m.decision === 'act' ? runAction(turn, { t: 'question', text: turn.text }) : null;
+  }
+  const profile = deps.getProfile();
+  const current = profile.digest.times;
+  const r = await toAction(m.intent, turn.text, { llm: deps.llm, now: turn.now, timezone: profile.timezone, digestTimes: current });
   if (r === null) return null;
-  if ('needs' in r) return m.decision === 'act' ? r.needs : null;
+  // A swipe-reply ("mute this") names its target in the quote: understand reads the quote, so ask nothing here.
+  if ('needs' in r) return m.decision === 'act' && !turn.quotedText ? r.needs : null;
   // Hours read without am/pm ("at 9 and 7") are shown for a yes rather than set silently.
   const guessedTimes = m.intent === 'digest_times' && parseDigestTimes(turn.text).guessed;
-  if (m.decision === 'check' || guessedTimes) {
+  // A schedule with fewer digests than now ("only at 8pm") is shown for a yes too.
+  const newTimes = r.t === 'command' && r.cmd.type === 'set_digest' ? r.cmd.times ?? null : null;
+  const fewerTimes = !!newTimes && newTimes.length < current.length;
+  if (m.decision === 'check' || guessedTimes || fewerTimes) {
     const describe = DESCRIBE.get(m.intent) ?? m.intent;
     // Stashed actions (forget, mute, untrack, done on several) show their details in their own confirmation.
-    const params = r.t === 'items' && r.confirm ? null : paramSummary(r);
+    const params = fewerTimes ? `only ${andList(newTimes!)}, instead of ${andList(current)}`
+      : r.t === 'items' && r.confirm ? null : paramSummary(r);
     return askIntentCheck(deps.db, turn.now, params ? `${describe} (${params})` : describe, r, { intent: m.intent, text: turn.text });
   }
   // Destructive commands (forget, mute, untrack, end trial, done on several items) stash a confirmation here.

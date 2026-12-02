@@ -746,9 +746,9 @@ describe('intent matching (step 4)', () => {
     expect(intents.learned).toEqual([]);
     await s.say('hold the summaries for a bit');
     await s.say('no');
-    await s.say('help');
+    await s.say('help'); // help is never learned from a correction, and it uses up the correction
     await s.say('pause');
-    expect(intents.learned).toEqual([['help', 'hold the summaries for a bit']]);
+    expect(intents.learned).toEqual([]);
   });
 
   it('a check lapses when the next message is something else, so a later "yes" does not run it', async () => {
@@ -847,5 +847,106 @@ describe('intent matching (step 4)', () => {
     s.deps.intents = intents;
     await s.say('2 done');
     expect(intents.asked).toEqual([]);
+  });
+});
+
+describe('final review fix wave', () => {
+  const withTimes = (s: ReturnType<typeof setup>, times: string[]) =>
+    s.deps.setProfile({ ...s.profile, digest: { ...s.profile.digest, times } });
+
+  it('"move the evening digest to 8pm" changes only the evening time', async () => {
+    const s = setup();
+    withTimes(s, ['09:00', '19:00']);
+    s.deps.intents = stubIntents({ 'move the evening digest to 8pm': ['digest_times', 'act'] });
+    expect(await s.say('move the evening digest to 8pm')).toMatch(/^Done/);
+    expect(s.profile.digest.times).toEqual(['09:00', '20:00']);
+  });
+
+  it('"subah 7 baje digest" changes only the morning time', async () => {
+    const s = setup();
+    withTimes(s, ['09:00', '19:00']);
+    s.deps.intents = stubIntents({ 'subah 7 baje digest': ['digest_times', 'act'] });
+    expect(await s.say('subah 7 baje digest')).toMatch(/^Done/);
+    expect(s.profile.digest.times).toEqual(['07:00', '19:00']);
+  });
+
+  it('a schedule with fewer digests than now is shown for a yes first', async () => {
+    const s = setup();
+    withTimes(s, ['09:00', '19:00']);
+    s.deps.intents = stubIntents({ 'send digest only at 8pm': ['digest_times', 'act'] });
+    expect(await s.say('send digest only at 8pm'))
+      .toBe(`I think you want to ${describeOf('digest_times')} (only 20:00, instead of 09:00 and 19:00) — is that right?`);
+    expect(s.profile.digest.times).toEqual(['09:00', '19:00']);
+    expect(await s.say('yes')).toMatch(/^Done/);
+    expect(s.profile.digest.times).toEqual(['20:00']);
+  });
+
+  it.each([
+    ['list my groups', 'list_groups'], ['what can you do', 'help'], ['what have you learned', 'show_learned'], ['take that back', 'undo'],
+  ] as const)('after "no", "%s" teaches nothing (%s is never learned from a correction)', async (follow, intent) => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['resume', 'check'], [follow]: [intent, 'act'] });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    await s.say('no');
+    await s.say(follow);
+    expect(intents.learned).toEqual([]);
+  });
+
+  it('a fuzzy yes with a "but" does not confirm a pending forget; it asks for a plain yes', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, rules: [
+      { id: 1, text: 'Payments are urgent', createdAt: '2026-12-01' },
+      { id: 2, text: 'School group is never urgent', createdAt: '2026-12-01' },
+    ] });
+    s.deps.intents = stubIntents({ 'haan but rule 3 not 2': ['confirm', 'act'], 'haan theek hai': ['confirm', 'act'] });
+    expect(await s.say('forget rule 2')).toContain('Reply "yes" to confirm');
+    expect(await s.say('haan but rule 3 not 2'))
+      .toBe('Reply yes to forget rule #2 ("School group is never urgent"), or no.');
+    expect(s.profile.rules).toHaveLength(2);
+    // A short fuzzy yes still confirms.
+    expect(await s.say('haan theek hai')).toMatch(/^Done/);
+    expect(s.profile.rules.map((r) => r.id)).toEqual([1]);
+  });
+
+  it('a fuzzy yes with digits or "not" is not taken as yes', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, rules: [{ id: 1, text: 'Payments are urgent', createdAt: '2026-12-01' }] });
+    s.deps.intents = stubIntents({ 'haan 2 wala': ['confirm', 'act'], 'sure not now': ['confirm', 'act'] });
+    await s.say('forget rule 1');
+    expect(await s.say('haan 2 wala')).toMatch(/^Reply yes to forget rule #1/);
+    expect(await s.say('sure not now')).toMatch(/^Reply yes to forget rule #1/);
+    expect(s.profile.rules).toHaveLength(1);
+    expect(await s.say('yes')).toMatch(/^Done/);
+  });
+
+  it('a question matched as digest_now is answered as a question', async () => {
+    const s = setup();
+    const q = 'did anyone ask for an appointment in the last 2 days?';
+    s.deps.intents = stubIntents({ [q]: ['digest_now', 'act'] });
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: 2, kinds: [] });
+    const r = await s.say(q);
+    expect(s.deps.runDigestNow).not.toHaveBeenCalled();
+    expect(r).toContain("didn't find anything");
+    expect(s.llm.calls.some((c) => c.system.includes("route a business owner's question"))).toBe(true);
+  });
+
+  it('a digest request matched as digest_now still runs a digest', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'what happened today?': ['digest_now', 'act'] });
+    expect(await s.say('what happened today?')).toBe('');
+    expect(s.deps.runDigestNow).toHaveBeenCalled();
+  });
+
+  it('a swipe-reply missing a field goes to understand with the quote instead of asking', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'mute this': ['mute', 'act'] });
+    s.llm.queueJson({ target: '' }); // the parameter step finds no target in the words alone
+    s.llm.queueJson({ kind: 'help' });
+    const r = await s.say('mute this', { quotedId: 'DIGEST-CHUNK-1', quotedText: '2. *Sharma Traders* — invoice pending' });
+    expect(r).not.toContain('Which chat should I mute?');
+    expect(understood(s.llm)).toBe(true);
+    const u = s.llm.calls.find((c) => c.system.includes(UNDERSTAND))!;
+    expect(u.user).toContain('Sharma Traders');
   });
 });

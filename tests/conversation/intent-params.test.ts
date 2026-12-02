@@ -187,6 +187,30 @@ describe('review fixes', () => {
     expect(parseDigestTimes('digest at 20:15')).toEqual({ times: ['20:15'], guessed: false });
   });
 
+  it('a qualifier word before a number belongs to that number, never across "and"/"aur"', () => {
+    expect(parseDigestTimes('shaam 6 baje aur subah 8 baje')).toEqual({ times: ['08:00', '18:00'], guessed: false });
+    expect(parseDigestTimes('evening 6 and morning 8')).toEqual({ times: ['08:00', '18:00'], guessed: false });
+    expect(parseDigestTimes('subah 7 aur shaam 7')).toEqual({ times: ['07:00', '19:00'], guessed: false });
+    expect(parseDigestTimes('poddhuna 8 mariyu sayantram 6')).toEqual({ times: ['08:00', '18:00'], guessed: false });
+    // Words on both sides that disagree: read the nearer one, but show it before acting.
+    expect(parseDigestTimes('subah 7 shaam')).toMatchObject({ guessed: true });
+  });
+
+  it('a message naming one half of the day replaces only that time', async () => {
+    const c = { ...ctx(), digestTimes: ['09:00', '19:00'] };
+    expect(await toAction('digest_times', 'move the evening digest to 8pm', c))
+      .toEqual({ t: 'command', cmd: { type: 'set_digest', times: ['09:00', '20:00'] } });
+    expect(await toAction('digest_times', 'subah 7 baje digest', c))
+      .toEqual({ t: 'command', cmd: { type: 'set_digest', times: ['07:00', '19:00'] } });
+    expect(await toAction('digest_times', 'change the digest to 8am', c))
+      .toEqual({ t: 'command', cmd: { type: 'set_digest', times: ['08:00', '19:00'] } });
+    // No half-of-day word and no "move … to": the times given are the new schedule.
+    expect(await toAction('digest_times', 'send digest only at 8pm', c))
+      .toEqual({ t: 'command', cmd: { type: 'set_digest', times: ['20:00'] } });
+    expect(await toAction('digest_times', 'digest at 6 morning and 9 night', c))
+      .toEqual({ t: 'command', cmd: { type: 'set_digest', times: ['06:00', '21:00'] } });
+  });
+
   it('more than one number for a single-target intent asks for one at a time', async () => {
     expect(ONE_AT_A_TIME).toBe('One at a time please — which one?');
     expect(await toAction('forget_rule', 'forget rule 2 and 3', ctx())).toEqual({ needs: ONE_AT_A_TIME });

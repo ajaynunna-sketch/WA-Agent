@@ -14,7 +14,11 @@ import { parseWindow, type ItemVerb } from './shortcuts.js';
 import type { OwnerAction } from './types.js';
 import { contentWords, descriptiveText } from './references.js';
 
-export interface ParamCtx { llm: LlmClient; now: number; timezone: string }
+export interface ParamCtx {
+  llm: LlmClient; now: number; timezone: string;
+  /** The digest times set now, so a message naming one time ("move the evening digest to 8pm") keeps the others. */
+  digestTimes?: readonly string[];
+}
 /** An action, a plain question for a missing field, or null when the intent can't be acted on from the text. */
 export type IntentResult = OwnerAction | { needs: string } | null;
 
@@ -68,22 +72,43 @@ function phoneIn(text: string): string | null {
   return null;
 }
 
-const AM_WORDS = /\b(?:morning|mornings|subah|subha|savere|savera|sakal|poddhuna|podduna|kaalai|kalai|am|a\.m\.?)\b/;
-const PM_WORDS = /\b(?:evening|evenings|night|nights|tonight|raat|rat|shaam|sham|sayantram|saayantram|malai|maalai|rathri|ratri|pm|p\.m\.?|afternoon)\b/;
-const NOON_WORDS = /\b(?:noon|midday|dopahar|dopehar|madhyaanam|madhiyam)\b/;
+const AM_WORDS = /\b(?:morning|mornings|subah|subha|savere|savera|sakal|poddhuna|podduna|kaalai|kalai|am|a\.m\.?)\b/g;
+const PM_WORDS = /\b(?:evening|evenings|night|nights|tonight|raat|rat|shaam|sham|sayantram|saayantram|malai|maalai|rathri|ratri|pm|p\.m\.?|afternoon)\b/g;
+const NOON_WORDS = /\b(?:noon|midday|dopahar|dopehar|madhyaanam|madhiyam)\b/g;
+/** Words that join two times ("6 and 8", "6 aur 8", "6, 8"): a qualifier never reaches across one. */
+const JOINER = /\b(?:and|aur|mariyu|um|matrum)\b|[,&]/g;
+type Qual = 'am' | 'pm' | 'noon';
 
-/** am / pm / noon from words around one number ("7 in the morning", "subah 7", "9 night"), or null. */
-function qualifier(s: string): 'am' | 'pm' | 'noon' | null {
-  if (NOON_WORDS.test(s)) return 'noon';
-  if (AM_WORDS.test(s)) return 'am';
-  if (PM_WORDS.test(s)) return 'pm';
-  return null;
+/** The am / pm / noon words in a stretch of text, with where each starts and ends. */
+function qualifiersIn(s: string): { q: Qual; start: number; end: number }[] {
+  const out: { q: Qual; start: number; end: number }[] = [];
+  for (const [re, q] of [[NOON_WORDS, 'noon'], [AM_WORDS, 'am'], [PM_WORDS, 'pm']] as const) {
+    for (const m of s.matchAll(re)) out.push({ q, start: m.index, end: m.index + m[0].length });
+  }
+  return out;
 }
 
 /**
- * Times of day in a message. Words next to each number decide am/pm — after it first ("7 in the morning",
- * "9 night"), then before it ("morning digest at 7", "subah 7 baje"). Only a bare hour from 1 to 7 is guessed
- * as pm ("at 9 and 7" → 09:00, 19:00); `guessed` says so, so the caller shows the times before acting.
+ * The qualifier nearest to a number, looking after it up to the first joining word and before it back to
+ * the last one ("shaam 6 aur subah 8": 6 is evening, 8 morning). `disagree` when both sides have a
+ * different word ("subah 7 shaam"): the nearer one is used, but the reading is shown before acting.
+ */
+function nearestQualifier(before: string, after: string): { q: Qual | null; disagree: boolean } {
+  const joinAfter = [...after.matchAll(JOINER)][0]?.index ?? after.length;
+  const a = qualifiersIn(after.slice(0, joinAfter)).sort((x, y) => x.start - y.start)[0];
+  const lastJoin = [...before.matchAll(JOINER)].at(-1);
+  const from = lastJoin ? lastJoin.index + lastJoin[0].length : 0;
+  const b = qualifiersIn(before.slice(from)).sort((x, y) => y.end - x.end)[0];
+  if (!a || !b) return { q: a?.q ?? b?.q ?? null, disagree: false };
+  const distAfter = a.start;
+  const distBefore = before.length - from - b.end;
+  return { q: distAfter <= distBefore ? a.q : b.q, disagree: a.q !== b.q };
+}
+
+/**
+ * Times of day in a message. The am/pm word nearest each number decides ("7 in the morning", "9 night",
+ * "morning digest at 7", "subah 7 baje"), never across a joining word. Only a bare hour from 1 to 7 is
+ * guessed as pm ("at 9 and 7" → 09:00, 19:00); `guessed` says so, so the caller shows the times before acting.
  */
 export function parseDigestTimes(text: string): { times: string[]; guessed: boolean } {
   const t = text.toLowerCase();
@@ -97,7 +122,13 @@ export function parseDigestTimes(text: string): { times: string[]; guessed: bool
     const mm = m[2] ?? '00';
     const after = t.slice(m.index + m[0].length, hits[i + 1]?.index ?? t.length);
     const before = t.slice(i > 0 ? hits[i - 1]!.index + hits[i - 1]![0].length : 0, m.index);
-    const q = m[3] ? (m[3].startsWith('a') ? 'am' : 'pm') : qualifier(after) ?? qualifier(before);
+    let q: Qual | null;
+    if (m[3]) q = m[3].startsWith('a') ? 'am' : 'pm';
+    else {
+      const near = nearestQualifier(before, after);
+      q = near.q;
+      if (near.disagree) guessed = true;
+    }
     let raw: string;
     if (q === 'noon') raw = h === 12 ? `12:${mm}` : `${h}:${mm} pm`;
     else if (q && h >= 1 && h <= 12) raw = `${h}:${mm} ${q}`;
@@ -107,11 +138,37 @@ export function parseDigestTimes(text: string): { times: string[]; guessed: bool
     const n = normalizeTime(raw);
     if (n && !out.includes(n)) out.push(n);
   });
-  if (hits.length === 0 && NOON_WORDS.test(t)) out.push('12:00');
+  if (hits.length === 0 && new RegExp(NOON_WORDS.source).test(t)) out.push('12:00');
   return { times: out.sort().slice(0, MAX_DIGEST_TIMES), guessed };
 }
 
 export const digestTimes = (text: string): string[] => parseDigestTimes(text).times;
+
+/** Words for one half of the day's digest ("morning digest", "shaam wala") — these change that digest only. */
+const HALF_OF_DAY = /\b(?:morning|evening|night|subah|subha|shaam|sham|raat|poddhuna|podduna|sayantram|saayantram|kaalai|kalai|maalai|malai)\b/;
+/** "move / change / shift … to 8pm": moves one digest. */
+const MOVE_TO = /\b(?:move|moving|change|shift|push|make)\b.*\bto\b/;
+/** "only at 8pm", "just one at 9": the times given are the whole schedule. */
+const ONLY = /\b(?:only|just|sirf|bas|maatrame|mattum)\b/;
+const isPm = (t: string): boolean => t >= '12:00';
+
+/**
+ * The new digest schedule. When the message is about one half of the day or moves a digest, each new time
+ * replaces the current time in the same half of the day (am / pm) and the other times stay; otherwise the
+ * times given are the new schedule.
+ */
+export function newDigestTimes(text: string, given: readonly string[], current: readonly string[]): string[] {
+  const t = text.toLowerCase();
+  if (!current.length || ONLY.test(t) || !(HALF_OF_DAY.test(t) || MOVE_TO.test(t))) return [...given];
+  const out = [...current];
+  const replaced = new Set<number>();
+  for (const g of given) {
+    if (out.includes(g)) continue;
+    const i = out.findIndex((c, j) => !replaced.has(j) && isPm(c) === isPm(g));
+    if (i >= 0) { out[i] = g; replaced.add(i); } else out.push(g);
+  }
+  return [...new Set(out)].sort().slice(0, MAX_DIGEST_TIMES);
+}
 
 function digestLength(text: string): 'short' | 'medium' | 'long' | null {
   const t = text.toLowerCase();
@@ -286,7 +343,7 @@ function items(text: string, verb: ItemVerb): IntentResult {
   return confirm ? { t: 'items', numbers, verb, confirm } : { t: 'items', numbers, verb };
 }
 
-const andList = (xs: readonly (string | number)[]): string =>
+export const andList = (xs: readonly (string | number)[]): string =>
   xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
 
 /**
@@ -343,8 +400,9 @@ export async function toAction(intent: IntentId, text: string, ctx: ParamCtx): P
     case 'mute': case 'unmute': return muteTarget(intent, text, ctx);
     case 'tag': return tag(text, ctx);
     case 'digest_times': {
-      const times = digestTimes(text);
-      return times.length ? { t: 'command', cmd: { type: 'set_digest', times } } : { needs: TIMES_Q };
+      const given = digestTimes(text);
+      if (!given.length) return { needs: TIMES_Q };
+      return { t: 'command', cmd: { type: 'set_digest', times: newDigestTimes(text, given, ctx.digestTimes ?? []) } };
     }
     case 'digest_length': {
       const maxLength = digestLength(text);
