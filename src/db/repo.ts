@@ -489,10 +489,20 @@ export const INTENT_EXAMPLES_CAP = 500;
 
 export interface IntentExample { id: number; intent: string; text: string; createdAt: number }
 
-/** Stores a learned example phrasing; only the newest 500 are kept. */
+/**
+ * Stores a learned example phrasing; only the newest 500 are kept. The same (intent, text) again only
+ * refreshes its created_at.
+ */
 export function addIntentExample(db: Db, intent: string, text: string, at: number): number {
   return db.transaction(() => {
-    const id = Number(db.prepare('INSERT INTO intent_examples (intent, text, created_at) VALUES (?, ?, ?)').run(intent, text, at).lastInsertRowid);
+    const existing = db.prepare('SELECT id FROM intent_examples WHERE intent = ? AND text = ? ORDER BY id LIMIT 1').get(intent, text) as Row | undefined;
+    let id: number;
+    if (existing) {
+      id = existing.id as number;
+      db.prepare('UPDATE intent_examples SET created_at = ? WHERE id = ?').run(at, id);
+    } else {
+      id = Number(db.prepare('INSERT INTO intent_examples (intent, text, created_at) VALUES (?, ?, ?)').run(intent, text, at).lastInsertRowid);
+    }
     db.prepare(
       `DELETE FROM intent_examples WHERE id NOT IN
          (SELECT id FROM intent_examples ORDER BY created_at DESC, id DESC LIMIT ?)`,

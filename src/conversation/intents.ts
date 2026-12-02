@@ -22,6 +22,8 @@ export const TOP_K = 5;
 export const LEARNED_CAP = INTENT_EXAMPLES_CAP;
 /** Texts per embed call. */
 export const EMBED_BATCH = 64;
+/** After an embed failure, skip matching (null at once) for this long rather than retrying every message. */
+export const EMBED_RETRY_MS = 30_000;
 
 export type IntentDecision = 'act' | 'check' | 'none';
 
@@ -63,10 +65,10 @@ function normalised(v: readonly number[]): Float32Array {
   return out;
 }
 
+/** Callers only pass vectors of equal length (entries of another length are ignored). */
 function dot(a: Float32Array, b: Float32Array): number {
-  const len = Math.min(a.length, b.length);
   let s = 0;
-  for (let i = 0; i < len; i++) s += a[i]! * b[i]!;
+  for (let i = 0; i < a.length; i++) s += a[i]! * b[i]!;
   return s;
 }
 
@@ -81,8 +83,10 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
   const bank = deps.bank ?? INTENT_BANK;
   const now = deps.now ?? Date.now;
   const known = new Set<string>(bank.map((b) => b.id));
-  let bankEntries: Entry[] | null = null;
-  let learnedEntries: Entry[] | null = null;
+  // Memoised loads: concurrent first matches share one. A failed load is forgotten, so it is retried.
+  let bankLoad: Promise<Entry[]> | null = null;
+  let learnedLoad: Promise<Entry[]> | null = null;
+  let downUntil = 0;
 
   /** Vectors for the given (prepared) texts: from the cache, embedding and caching any that are missing. Throws on embed failure. */
   async function vectorsFor(texts: readonly string[]): Promise<Map<string, Float32Array>> {
@@ -106,37 +110,53 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
     return out;
   }
 
-  async function entries(): Promise<Entry[]> {
-    if (!bankEntries) {
-      const pairs = bank.flatMap((b) => b.examples.map((e) => ({ intent: b.id, text: prep(e) })));
-      const vecs = await vectorsFor(pairs.map((p) => p.text));
-      bankEntries = pairs.map((p) => ({ intent: p.intent, vector: vecs.get(p.text)! }));
+  async function load(pairs: readonly { intent: IntentId; text: string }[]): Promise<Entry[]> {
+    const vecs = await vectorsFor(pairs.map((p) => p.text));
+    return pairs.map((p) => ({ intent: p.intent, vector: vecs.get(p.text)! }));
+  }
+
+  function memo(get: () => Promise<Entry[]> | null, set: (p: Promise<Entry[]> | null) => void, make: () => Promise<Entry[]>): Promise<Entry[]> {
+    let p = get();
+    if (!p) {
+      p = make();
+      set(p);
+      const mine = p;
+      p.catch(() => { if (get() === mine) set(null); });
     }
-    if (!learnedEntries) {
-      const pairs = listIntentExamples(db)
+    return p;
+  }
+
+  async function entries(): Promise<Entry[]> {
+    const b = memo(() => bankLoad, (p) => { bankLoad = p; }, () =>
+      load(bank.flatMap((x) => x.examples.map((e) => ({ intent: x.id, text: prep(e) })))));
+    const l = memo(() => learnedLoad, (p) => { learnedLoad = p; }, async () => {
+      await b; // after the bank, so a cold start embeds in one sequence
+      return load(listIntentExamples(db)
         .filter((r) => known.has(r.intent))
         .map((r) => ({ intent: r.intent as IntentId, text: prep(r.text) }))
-        .filter((p) => p.text);
-      const vecs = await vectorsFor(pairs.map((p) => p.text));
-      learnedEntries = pairs.map((p) => ({ intent: p.intent, vector: vecs.get(p.text)! }));
-    }
-    return [...bankEntries, ...learnedEntries];
+        .filter((p) => p.text));
+    });
+    const [be, le] = await Promise.all([b, l]);
+    return [...be, ...le];
   }
 
   return {
     async match(text) {
       const q = prep(text);
-      if (!q) return null;
+      if (!q || now() < downUntil) return null;
       let all: Entry[];
       let query: Float32Array;
       try {
         all = await entries();
         const [v] = await llm.embed([q], 'ask');
-        if (!v) return null;
+        if (!v || v.length === 0) return null;
         query = normalised(v);
       } catch {
+        downUntil = now() + EMBED_RETRY_MS;
         return null;
       }
+      // A vector of another length (e.g. a stale cache row) cannot be compared: ignore it.
+      all = all.filter((e) => e.vector.length === query.length);
       if (all.length === 0) return null;
 
       const scored = all.map((e) => ({ intent: e.intent, sim: dot(query, e.vector) }));
@@ -167,12 +187,15 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
       const t = text.trim();
       if (!t || !(INTENT_IDS as readonly string[]).includes(intent)) return;
       addIntentExample(db, intent, t, now());
-      try {
-        await vectorsFor([prep(t)]);
-      } catch {
-        // Model down: the example is stored and gets embedded the next time the matcher loads it.
+      if (now() >= downUntil) {
+        try {
+          await vectorsFor([prep(t)]);
+        } catch {
+          // Model down: the example is stored and gets embedded the next time the matcher loads it.
+          downUntil = now() + EMBED_RETRY_MS;
+        }
       }
-      learnedEntries = null;
+      learnedLoad = null;
     },
   };
 }

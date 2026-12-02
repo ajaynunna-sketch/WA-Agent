@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { addIntentExample, getIntentVectors, listIntentExamples, putIntentVectors } from '../../src/db/repo.js';
 import { INTENT_BANK, INTENT_IDS, MULTILINGUAL_EXAMPLES, type IntentId } from '../../src/conversation/intent-bank.js';
 import {
-  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, LEARNED_CAP, TOP_K, createIntentMatcher,
+  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher,
 } from '../../src/conversation/intents.js';
 import { FakeLlm, fakeEmbedding } from '../fakes.js';
 import type { LlmClient, Priority } from '../../src/types.js';
@@ -52,6 +53,16 @@ describe('intent repo', () => {
     expect(rows.map((r) => r.text)).toContain('ex 5');
     expect(rows.map((r) => r.text)).toContain('ex 504');
     expect(LEARNED_CAP).toBe(500);
+  });
+
+  it('refreshes created_at instead of duplicating the same (intent, text)', () => {
+    const db = openDb(':memory:');
+    const id1 = addIntentExample(db, 'pause', 'hold it', 1);
+    addIntentExample(db, 'help', 'hold it', 2);
+    const id2 = addIntentExample(db, 'pause', 'hold it', 3);
+    expect(id2).toBe(id1);
+    const rows = listIntentExamples(db);
+    expect(rows.map((r) => [r.intent, r.text, r.createdAt])).toEqual([['help', 'hold it', 2], ['pause', 'hold it', 3]]);
   });
 });
 
@@ -227,11 +238,19 @@ describe('createIntentMatcher', () => {
   it('returns null when embedding fails, and recovers once the model is back', async () => {
     const db = openDb(':memory:');
     const llm = new VecLlm({ q: Q, a: at(0.9) });
-    const matcher = createIntentMatcher({ db, llm, embedModel: MODEL, bank: [{ id: 'pause', describe: 'pause', examples: ['a'] }] });
+    let t = 1_000_000;
+    const matcher = createIntentMatcher({ db, llm, embedModel: MODEL, bank: [{ id: 'pause', describe: 'pause', examples: ['a'] }], now: () => t });
     llm.fail = true;
     expect(await matcher.match('q')).toBeNull();
     llm.fail = false;
+    // Within the back-off window: null at once, no embed attempt.
+    const calls = llm.embedCalls.length;
+    t += EMBED_RETRY_MS - 1;
+    expect(await matcher.match('q')).toBeNull();
+    expect(llm.embedCalls.length).toBe(calls);
+    t += 1;
     expect(await matcher.match('q')).toMatchObject({ intent: 'pause', decision: 'act' });
+    expect(EMBED_RETRY_MS).toBe(30_000);
   });
 
   it('returns null when only the query embedding fails', async () => {
@@ -259,10 +278,34 @@ describe('createIntentMatcher', () => {
   it('a failed embed while learning still stores the example (embedded later)', async () => {
     const db = openDb(':memory:');
     const llm = new VecLlm({ q: Q, a: at(0.3) });
-    const matcher = createIntentMatcher({ db, llm, embedModel: MODEL, bank: [{ id: 'pause', describe: 'pause', examples: ['a'] }, { id: 'help', describe: 'help', examples: ['b'] }] });
+    let t = 0;
+    const matcher = createIntentMatcher({ db, llm, embedModel: MODEL, bank: [{ id: 'pause', describe: 'pause', examples: ['a'] }, { id: 'help', describe: 'help', examples: ['b'] }], now: () => t });
     llm.fail = true;
     await matcher.learn('help', 'q');
     llm.fail = false;
+    t += EMBED_RETRY_MS;
     expect(await matcher.match('q')).toMatchObject({ intent: 'help', decision: 'act' });
+  });
+
+  it('concurrent first matches share one bank load', async () => {
+    const llm = new FakeLlm();
+    const matcher = createIntentMatcher({ db: openDb(':memory:'), llm, embedModel: MODEL, bank });
+    await Promise.all([matcher.match('pause the digests'), matcher.match('undo that'), matcher.match('help')]);
+    const bankTexts = llm.calls.filter((c) => c.kind === 'embed').flatMap((c) => c.user.split('\n'))
+      .filter((t) => t === 'stop sending digests for now');
+    expect(bankTexts).toHaveLength(1);
+  });
+
+  it('ignores a cached vector whose length differs from the query', async () => {
+    const db = openDb(':memory:');
+    const sha1 = (t: string) => createHash('sha1').update(t).digest('hex');
+    putIntentVectors(db, MODEL, [{ hash: sha1('a'), vector: new Float32Array([1, 0]) }]);
+    const llm = new VecLlm({ q: Q, a: Q, b: at(0.75, 2) });
+    const two: Bank = [
+      { id: 'pause', describe: 'pause', examples: ['a'] },
+      { id: 'end_trial', describe: 'end trial', examples: ['b'] },
+    ];
+    const m = await createIntentMatcher({ db, llm, embedModel: MODEL, bank: two }).match('q');
+    expect(m).toMatchObject({ intent: 'end_trial', decision: 'check' });
   });
 });
