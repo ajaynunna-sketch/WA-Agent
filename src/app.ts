@@ -209,12 +209,11 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   }, HEALTH_INTERVAL_MS);
   let heartbeatJob: { stop(): unknown; destroy?(): unknown } | null = null;
   const scheduleHeartbeat = (): void => {
-    heartbeatJob?.stop();
-    heartbeatJob?.destroy?.();
-    heartbeatJob = null;
     if (cfg.heartbeatTime === 'off') return;
     const [h, m] = cfg.heartbeatTime.split(':').map(Number);
-    heartbeatJob = cron.schedule(`${m} ${h} * * *`, () => {
+    let next: { stop(): unknown; destroy?(): unknown };
+    try {
+      next = cron.schedule(`${m} ${h} * * *`, () => {
       track(sendHeartbeat({
         probe: () => monitor.probe(),
         unreadable: () => monitor.recentDecryptFailures(),
@@ -225,6 +224,14 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
         skip: () => getProfile().onboarding === 'pending',
       }));
     }, { timezone: getProfile().timezone });
+    } catch (err) {
+      // e.g. a mistyped timezone in profile.yaml: keep the current heartbeat rather than none.
+      log.error({ err, timezone: getProfile().timezone }, 'could not schedule the daily heartbeat; keeping the previous schedule');
+      return;
+    }
+    heartbeatJob?.stop();
+    heartbeatJob?.destroy?.();
+    heartbeatJob = next;
   };
   scheduleHeartbeat();
 

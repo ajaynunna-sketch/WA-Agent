@@ -68,6 +68,7 @@ export function createHealthMonitor(deps: HealthDeps, opts: HealthOptions = {}):
   let failures: { id: string; at: number }[] = [];
   let seenIds: { id: string; at: number }[] = []; // distinct unreadable own messages, last 24h
   let openedAt: number | null = null;
+  let anon = 0;
   let repairedAt: number | null = null;
   let alertedAt: number | null = null;
 
@@ -92,14 +93,16 @@ export function createHealthMonitor(deps: HealthDeps, opts: HealthOptions = {}):
       if (misses === 3) deps.log.error({ misses }, 'WhatsApp has not answered three health checks in a row');
     },
 
-    decryptFailure({ fromMe, id, messageType }) {
+    decryptFailure({ fromMe, id: rawId, messageType }) {
       // Other people's messages and group sender-key messages heal through WhatsApp's own retries;
       // only the owner's own one-to-one messages show the phone↔assistant link is broken.
       if (!fromMe || messageType === 'skmsg') return;
       const now = deps.now();
+      const id = rawId || `anon-${now}-${(anon += 1)}`; // never merge failures that have no id
+      // Right after (re)connecting a burst of failures is normal; it neither alerts nor shows in the heartbeat.
+      if (openedAt !== null && now - openedAt < grace) return;
       seenIds = seenIds.filter((x) => now - x.at <= 24 * 3_600_000);
       if (!seenIds.some((x) => x.id === id)) seenIds.push({ id, at: now });
-      if (openedAt !== null && now - openedAt < grace) return;
       failures = failures.filter((x) => now - x.at <= window);
       if (failures.some((x) => x.id === id)) return; // a retry of the same message
       failures.push({ id, at: now });

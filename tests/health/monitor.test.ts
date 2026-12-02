@@ -129,3 +129,17 @@ describe('heartbeat mentions unreadable messages', () => {
       .toBe("⚠️ Connected, but I couldn't read 2 of your recent messages. If I don't answer you, please re-link me (README: \"If it stops\"). 3 messages in the last 24 hours. No digest sent yet.");
   });
 });
+
+describe('heartbeat count ignores the post-connect grace period', () => {
+  it('failures right after (re)connecting are not reported in the heartbeat', () => {
+    const s = setup();
+    s.m.connectionOpened();
+    s.m.decryptFailure({ fromMe: true, id: 'early', messageType: 'msg' });
+    expect(s.m.recentDecryptFailures()).toBe(0);
+  });
+  it('failures without an id are still counted separately', () => {
+    const s = setup();
+    for (let i = 0; i < 3; i++) s.m.decryptFailure({ fromMe: true, id: '', messageType: 'msg' });
+    expect(s.deps.reconnect).toHaveBeenCalledTimes(1);
+  });
+});
