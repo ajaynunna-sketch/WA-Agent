@@ -6,7 +6,7 @@ import type { Profile } from '../profile/profile.js';
 import { labelFor } from '../profile/profile.js';
 import { chatPhoneJid, getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
 import { searchMessages } from '../search/search.js';
-import { NOT_FOUND_ANSWER, buildAnswerPrompt, buildAskIntentPrompt, type AskSource } from '../llm/prompts.js';
+import { buildAnswerPrompt, buildAskIntentPrompt, type AskSource } from '../llm/prompts.js';
 
 const MAX_SOURCES = 12;
 const DAY_MS = 86_400_000;
@@ -124,6 +124,46 @@ export function senderOf(m: NormalizedMessage, profile: Profile): string {
     ?? (m.fromMe ? 'You' : m.senderJid.endsWith('@lid') ? 'unknown' : jidDigits(m.senderJid) || m.senderJid);
 }
 
+const VAGUE_RES: RegExp[] = [
+  /\b(cannot|can't|can not|unable|not able)\b[^.\n]{0,60}\b(answer|determine|provide|find|tell)\b[^.\n]{0,80}\b(sources?|information|provided|context|data)\b/i,
+  /\bno (relevant )?information (is )?(available|provided)\b/i,
+  /\bthe (provided )?sources (do|does) not\b/i,
+  /\bnot mentioned in the (provided )?sources\b/i,
+];
+export function isVagueAnswer(text: string): boolean {
+  return VAGUE_RES.some((re) => re.test(text));
+}
+
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+
+export function buildNotFoundReply(a: {
+  question: string; scopeNames: string[] | null; sinceDays: number | null;
+  closest: NormalizedMessage[]; timezone: string; profile: Profile;
+}): string {
+  const gist = clip(a.question.trim().replace(/\s+/g, ' ').replace(/[?\s]+$/, ''), 60).replace(/[?\s]+$/, '');
+  const scope = a.scopeNames?.length ? `your chats with ${a.scopeNames.join(', ')}` : 'all your chats';
+  const window = a.sinceDays ? ` from the last ${a.sinceDays} days` : '';
+  const out = [`I looked through ${scope}${window} and didn't find anything about "${gist}".`];
+  const closest = a.closest.slice(0, 3);
+  if (closest.length) {
+    out.push('', 'Closest messages:');
+    for (const m of closest) {
+      const chat = m.chatName ?? (m.chatId.endsWith('@lid') ? 'a chat' : jidDigits(m.chatId) || m.chatId);
+      const body = (m.text ?? m.mediaCaption ?? (m.mediaType ? `sent a ${m.mediaType}` : '')).replace(/\s+/g, ' ').trim();
+      out.push(`• ${senderOf(m, a.profile)} in ${chat}, ${formatWhen(m.ts, a.timezone)}: "${clip(body, 80)}"`);
+    }
+  }
+  const hasClient = !!a.scopeNames?.length;
+  const example = a.profile.people[0]?.name ?? a.profile.trackedGroups[0]?.client ?? 'Sharma';
+  const wider = `${gist} in the last ${a.sinceDays && a.sinceDays >= 30 ? 90 : 30} days`;
+  const cands = hasClient
+    ? a.sinceDays ? [wider, `${gist} from anyone`] : [`${gist} in the last 7 days`, `${gist} in the last 30 days`]
+    : a.sinceDays ? [`${gist} from ${example}`, wider] : [`${gist} from ${example}`, `${gist} in the last 7 days`];
+  const [s1, s2] = [...new Set(cands)];
+  out.push('', `Try: "${s1}" or "${s2}"`);
+  return out.join('\n');
+}
+
 export async function answerQuestion(
   deps: { db: Db; llm: LlmClient; profile: Profile; now?: () => number },
   question: string,
@@ -153,6 +193,12 @@ export async function answerQuestion(
     scope = r.ids;
   }
   const since = intent.sinceDays ? now - intent.sinceDays * DAY_MS : undefined;
+  const scopeNames: string[] | null = client ? [client]
+    : scope ? [...new Set(scope.map((id) => getChat(db, id)?.name).filter((n): n is string => !!n))].slice(0, 3) : null;
+  const notFound = (closest: NormalizedMessage[]): string => buildNotFoundReply({
+    question, scopeNames: scopeNames?.length ? scopeNames : null, sinceDays: intent.sinceDays, closest,
+    timezone: profile.timezone, profile,
+  });
 
   const recents = scope
     ? scope.flatMap((id) => recentMessages(db, id, 5)).sort((a, b) => b.ts - a.ts)
@@ -191,7 +237,11 @@ export async function answerQuestion(
   after.forEach(add);
   recents.slice(4).forEach((m) => add({ m }));
   const picked = [...gathered.values()].sort((a, b) => a.m.ts - b.m.ts);
-  if (picked.length === 0) return NOT_FOUND_ANSWER;
+  if (picked.length === 0) {
+    let closest: NormalizedMessage[] = [];
+    try { closest = await searchMessages(db, llm, { text: question, k: 3 }); } catch { /* closest messages are best-effort */ }
+    return notFound(closest);
+  }
 
   const lines = picked.map(({ m }, i) => {
     const c = getChat(db, m.chatId);
@@ -206,7 +256,8 @@ export async function answerQuestion(
     note: picked[i]!.note,
   }));
   const ap = buildAnswerPrompt(profile, question, srcs, opts.context);
-  const answer = (await llm.text({ ...ap, priority: 'ask', size: 'large' })).trim();
+  let answer = (await llm.text({ ...ap, priority: 'ask', size: 'large' })).trim();
+  if (isVagueAnswer(answer)) answer = notFound(picked.map((p) => p.m).slice(-3).reverse());
   const block = lines.map((l) => `[${l.n}] ${l.name} · ${l.sender} · ${l.when}${l.link ? ` · ${l.link}` : ''}${l.media}`);
   return `${answer}\n\nSources:\n${block.join('\n')}`;
 }

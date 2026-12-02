@@ -3,7 +3,7 @@ import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema } from '../../src/profile/profile.js';
 import { upsertMessage, insertEmbedding, insertItem } from '../../src/db/repo.js';
 import { searchMessages } from '../../src/search/search.js';
-import { answerQuestion, chatPointer } from '../../src/ask/answer.js';
+import { answerQuestion, chatPointer, buildNotFoundReply, isVagueAnswer } from '../../src/ask/answer.js';
 import { chatIdsForClient, resolveClient } from '../../src/ask/answer.js';
 import { FakeLlm, makeMsg, fakeEmbedding } from '../fakes.js';
 import type { NormalizedMessage } from '../../src/types.js';
@@ -11,7 +11,6 @@ import type { NormalizedMessage } from '../../src/types.js';
 const G1 = '1201@g.us';
 const G2 = '1202@g.us';
 const DM = '919812345678@s.whatsapp.net';
-const NOT_FOUND = "I couldn't find anything about that in your chats.";
 
 function setup() {
   const db = openDb(':memory:');
@@ -70,11 +69,58 @@ describe('answerQuestion', () => {
     expect(grp).not.toContain('wa.me');
   });
 
-  it('returns not-found sentence when nothing matches', async () => {
+  it('returns a helpful not-found reply (scope, window, try) when nothing matches', async () => {
     const { db, llm, profile } = setup();
     llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
-    expect(await answerQuestion({ db, llm, profile }, 'anything?')).toBe(NOT_FOUND);
+    const out = await answerQuestion({ db, llm, profile }, 'anything?');
+    expect(out).toContain('I looked through all your chats');
+    expect(out).toContain('didn\'t find anything about "anything"');
+    expect(out).toContain('Try: "');
+    expect(out).toContain('in the last 7 days');
     expect(llm.calls.some((c) => c.kind === 'text')).toBe(false);
+  });
+
+  it('not-found reply shows closest messages from an unscoped search when the window found nothing', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'old', chatId: '9199@s.whatsapp.net', chatName: 'Other', senderJid: '9199@s.whatsapp.net', senderName: 'Ravi', text: 'refund pending', ts: TS - 90 * 86_400_000 }));
+    llm.queueJson({ intent: 'search', client: null, sinceDays: 3, kinds: [] });
+    const out = await answerQuestion({ db, llm, profile, now: () => TS }, 'refund pending?');
+    expect(out).toContain('from the last 3 days');
+    expect(out).toContain('Closest messages:');
+    expect(out).toContain('• Ravi in Other');
+    expect(out).toContain('"refund pending"');
+    expect(out).toContain('in the last 30 days');
+  });
+
+  it('replaces a vague model answer with the built reply and keeps Sources', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'hello there', ts: TS }));
+    llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    llm.queueText('I cannot answer this question from the provided sources.');
+    const out = await answerQuestion({ db, llm, profile }, 'what is the gst number?');
+    expect(out).not.toMatch(/cannot answer/);
+    expect(out).toContain("didn't find anything about");
+    expect(out).toContain('Closest messages:');
+    expect(out).toContain('Sources:');
+  });
+
+  it('keeps a partial (non-vague) answer', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'hello there', ts: TS }));
+    llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    llm.queueText('Sharma only said hello [1]. No price was mentioned.');
+    const out = await answerQuestion({ db, llm, profile }, 'what price did he quote?');
+    expect(out).toContain('Sharma only said hello [1]');
+    expect(out).toContain('Sources:');
+  });
+
+  it('answer prompt forbids "cannot answer"', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'a', chatId: DM, chatName: 'Mr Sharma', senderJid: DM, text: 'hello there', ts: TS }));
+    llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    llm.queueText('ok [1]');
+    await answerQuestion({ db, llm, profile }, 'hello?');
+    expect(llm.calls.filter((c) => c.kind === 'text')[0]!.system).toContain("Never say the sources don't contain the answer");
   });
 
   it('media-only source renders as "sent a document — open chat"', async () => {
@@ -224,5 +270,19 @@ describe('answerQuestion is forgiving about the intent step', () => {
     llm.queueText('Yes [1].');
     const out = await answerQuestion({ db, llm, profile, now: () => TS + 1000 }, 'proposal looks good?');
     expect(out).toContain('Sources:');
+  });
+});
+
+describe('isVagueAnswer / buildNotFoundReply', () => {
+  it('detects vague phrasings', () => {
+    for (const t of ["I'm unable to determine this from the provided information.", 'The provided sources do not mention it.', 'No relevant information is available.', 'This is not mentioned in the sources.', "I can't find the answer in the sources."]) expect(isVagueAnswer(t)).toBe(true);
+    expect(isVagueAnswer('Sharma approved the quote [1].')).toBe(false);
+  });
+  it('builds the reply with a named scope and window', () => {
+    const profile = ProfileSchema.parse({ timezone: 'Asia/Kolkata' });
+    const out = buildNotFoundReply({ question: 'Has Sharma replied?', scopeNames: ['Sharma', 'Gupta'], sinceDays: 7, closest: [], timezone: 'Asia/Kolkata', profile });
+    expect(out).toContain('I looked through your chats with Sharma, Gupta from the last 7 days and didn\'t find anything about "Has Sharma replied".');
+    expect(out).not.toContain('Closest');
+    expect(out).toContain('in the last 30 days');
   });
 });
