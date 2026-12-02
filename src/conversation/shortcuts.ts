@@ -153,6 +153,19 @@ function commandShortcut(t: string, raw: string): Shortcut | null {
   return null;
 }
 
+// "what have you learned", "what have learned", "my rules", "what have I taught you" — tolerant of
+// missing words and typos: a short message made only of these words, naming learning or rules.
+const LEARNED_TOPIC = new Set(['learn', 'learned', 'learnt', 'taught', 'rules', 'rule']);
+const LEARNED_FILLER = new Set([
+  'what', "what's", 'whats', 'show', 'me', 'list', 'tell', 'have', 'has', 'did', 'do', 'you', "you've", 'youve', 'u',
+  'i', 'my', 'the', 'your', 'all', 'so', 'far', 'are', 'is', 'things', 'stuff', 'till', 'now', 'until', 'about',
+]);
+function asksWhatWasLearned(t: string): boolean {
+  const words = t.toLowerCase().replace(/[?.!,]/g, ' ').split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 7) return false;
+  return words.some((w) => LEARNED_TOPIC.has(w)) && words.every((w) => LEARNED_TOPIC.has(w) || LEARNED_FILLER.has(w));
+}
+
 export function matchShortcut(text: string, ctx: ShortcutCtx): Shortcut | null {
   const t = normalise(text);
   // Nothing left once emoji, punctuation and filler are gone: only acknowledging emoji ("👍", "🙏") are an
@@ -180,7 +193,7 @@ export function matchShortcut(text: string, ctx: ShortcutCtx): Shortcut | null {
   if (cmd) return cmd;
 
   if (/^(?:list|show)(?: me)?(?: my| the| all)? groups$/.test(t)) return { t: 'list_groups' };
-  if (/^(?:what (?:have|did) you (?:learned|learnt|learn)|(?:show|tell)(?: me)? what you(?:'ve| have) (?:learned|learnt))$/.test(t)) return { t: 'show_learned' };
+  if (asksWhatWasLearned(t)) return { t: 'show_learned' };
 
   // Digest
   if (/^(?:send )?(?:the |a |my )?(?:digest|summary)(?: now)?$/.test(t) && t !== 'summary') return { t: 'digest' };

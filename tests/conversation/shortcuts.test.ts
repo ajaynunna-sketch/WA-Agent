@@ -21,7 +21,8 @@ const table: Array<[string[], unknown]> = [
   [['digest this week', 'weekly digest'], { t: 'digest', sinceHours: 168 }],
   [['digest for last 90 days'], { t: 'digest', sinceHours: 720 }],
   [['list my groups', 'show groups'], { t: 'list_groups' }],
-  [['what have you learned', "show what you've learned"], { t: 'show_learned' }],
+  [['what have you learned', "show what you've learned", 'what have learned', 'what you learned', 'what did you learn?', 'show learned',
+    'learned?', 'my rules', 'show rules', 'what rules do you have', 'what have I taught you', 'what all have you learnt so far'], { t: 'show_learned' }],
   [['2 done', 'done 2', '#2 is done', '2 handled', 'replied to 2'], done([2])],
   [['1 and 3 are done', '1,3 done'], done([1, 3])],
   [['show 2', 'show me 2', 'open 2', 'details 2', "what's 2"], show(2)],
@@ -118,5 +119,12 @@ describe('matchShortcut', () => {
       "here's more about me: am I a lead for Kumar?",
     ]) expect(matchShortcut(t, ctx)?.t, t).not.toBe('persona');
     expect(matchShortcut('what do you know about me?', ctx)).toBeNull();
+  });
+});
+
+describe('show_learned does not swallow other messages', () => {
+  const ctx = { now: Date.UTC(2026, 11, 3, 10, 0), timezone: 'Asia/Kolkata', clarificationPending: false };
+  it.each(['forget rule 2', 'what did Sharma learn about the invoice', 'add a rule: invoices are urgent', 'I learned that Gupta pays late'])('%s', (t) => {
+    expect(matchShortcut(t, ctx)?.t).not.toBe('show_learned');
   });
 });
