@@ -49,11 +49,11 @@ describe('retryAwareLogger decrypt-failure hook', () => {
   it('reports failed decrypts with fromMe and logs only a summary (no phone numbers)', () => {
     const calls: { level: string; obj: unknown; msg?: string }[] = [];
     const mk = (level: string) => (obj: unknown, msg?: string) => { calls.push({ level, obj, msg }); };
-    const seen: boolean[] = [];
-    const l = retryAwareLogger({ info: mk('info'), warn: mk('warn'), error: mk('error') }, { onDecryptFailure: (fromMe) => seen.push(fromMe) });
-    l.error({ key: { id: 'X1', fromMe: true, remoteJid: '1@lid', remoteJidAlt: '919800000000@s.whatsapp.net' }, err: { message: 'No matching sessions found for message' } }, 'failed to decrypt message');
-    l.error({ key: { id: 'X2', fromMe: false } }, 'failed to decrypt message');
-    expect(seen).toEqual([true, false]);
+    const seen: { fromMe: boolean; id: string; messageType: string }[] = [];
+    const l = retryAwareLogger({ info: mk('info'), warn: mk('warn'), error: mk('error') }, { onDecryptFailure: (f) => seen.push(f) });
+    l.error({ key: { id: 'X1', fromMe: true, remoteJid: '1@lid', remoteJidAlt: '919800000000@s.whatsapp.net' }, err: { message: 'No matching sessions found for message' }, messageType: 'msg' }, 'failed to decrypt message');
+    l.error({ key: { id: 'X2', fromMe: false }, messageType: 'skmsg' }, 'failed to decrypt message');
+    expect(seen).toEqual([{ fromMe: true, id: 'X1', messageType: 'msg' }, { fromMe: false, id: 'X2', messageType: 'skmsg' }]);
     expect(JSON.stringify(calls)).not.toContain('919800000000');
     expect(calls[0]).toMatchObject({ level: 'warn', msg: 'failed to decrypt message', obj: { ids: ['X1'], fromMe: true, error: 'No matching sessions found for message' } });
   });

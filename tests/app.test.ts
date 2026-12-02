@@ -53,7 +53,7 @@ function setup(opts: { profile?: Record<string, unknown>; now?: () => number; wa
     emit: (e: WaEvent) => emit(e),
     historySet: () => hooks.onHistorySet(),
     beforeSend: (id: string) => hooks.onBeforeSend(id),
-    decrypt: (fromMe: boolean) => hooks.onDecryptFailure?.(fromMe),
+    decrypt: (fromMe: boolean) => hooks.onDecryptFailure?.({ fromMe, id: `d${Math.random()}`, messageType: 'msg' }),
     self: (text: string, extra: Record<string, unknown> = {}, source?: 'live' | 'offline' | 'history') =>
       emit({ kind: 'message', source, msg: makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text, ts: Date.now(), ...extra }) }),
   };
@@ -330,6 +330,7 @@ describe('app health', () => {
     const reconnect = vi.fn();
     (s.wa as unknown as { reconnect: (r: string) => void }).reconnect = reconnect;
     app = await s.start();
+    clock += 6 * 60_000; // past the grace period after connecting
     for (let i = 0; i < 3; i++) s.decrypt(true);
     expect(reconnect).toHaveBeenCalledTimes(1);
     clock += 3 * 60_000;

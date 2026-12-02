@@ -42,6 +42,8 @@ export interface WaConnection extends WaPort {
   reconnect?(reason: string): void;
 }
 
+export interface DecryptFailureInfo { fromMe: boolean; id: string; messageType: string }
+
 export interface AppDeps {
   cfg: Config;
   db: Db;
@@ -60,7 +62,8 @@ export interface AppDeps {
 export interface ConnectHooks {
   onHistorySet(): void;
   onBeforeSend(id: string): void;
-  onDecryptFailure?(fromMe: boolean): void;
+  onDecryptFailure?(f: DecryptFailureInfo): void;
+  onOpen?(): void;
 }
 
 export interface AppHandle {
@@ -100,7 +103,8 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   let health: HealthMonitor | null = null;
   conn = await deps.connectWa((e) => dispatch(e), {
     onHistorySet: () => { lastHistoryAt = now(); },
-    onDecryptFailure: (fromMe) => health?.decryptFailure(fromMe),
+    onDecryptFailure: (f) => health?.decryptFailure(f),
+    onOpen: () => health?.connectionOpened(),
     // Recorded before the send so the echo can never beat it.
     onBeforeSend: (id) => recordSentByAgent(db, id),
   });
@@ -186,7 +190,8 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   track(router.start());
 
   // ---- health: connection checks, "can't read your messages" repair/notice, daily heartbeat ----
-  const notifySelf = async (text: string): Promise<void> => { await agentWa.sendToSelf(text); };
+  // Straight to the port (still recorded as sent-by-agent) so it doesn't replace the command parser's context.
+  const notifySelf = async (text: string): Promise<void> => { await wa.sendToSelf(text); };
   health = createHealthMonitor({
     now,
     probe: () => (wa.probe ? wa.probe() : Promise.resolve(true)),
@@ -195,17 +200,24 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     log: log.child({ module: 'health' }),
   });
   const monitor = health;
+  monitor.connectionOpened(); // the first connection just opened
   let checking = false;
   const healthTimer = setInterval(() => {
     if (checking) return;
     checking = true;
     track(monitor.check().finally(() => { checking = false; }));
   }, HEALTH_INTERVAL_MS);
-  const heartbeatJob = cfg.heartbeatTime === 'off' ? null : (() => {
+  let heartbeatJob: { stop(): unknown; destroy?(): unknown } | null = null;
+  const scheduleHeartbeat = (): void => {
+    heartbeatJob?.stop();
+    heartbeatJob?.destroy?.();
+    heartbeatJob = null;
+    if (cfg.heartbeatTime === 'off') return;
     const [h, m] = cfg.heartbeatTime.split(':').map(Number);
-    return cron.schedule(`${m} ${h} * * *`, () => {
+    heartbeatJob = cron.schedule(`${m} ${h} * * *`, () => {
       track(sendHeartbeat({
-        probe: () => (wa.probe ? wa.probe() : Promise.resolve(true)),
+        probe: () => monitor.probe(),
+        unreadable: () => monitor.recentDecryptFailures(),
         notify: notifySelf,
         messages24h: () => countMessagesSince(db, now() - 24 * 3_600_000),
         lastDigestAt: () => lastDigest(db)?.sentAt ?? null,
@@ -213,7 +225,8 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
         skip: () => getProfile().onboarding === 'pending',
       }));
     }, { timezone: getProfile().timezone });
-  })();
+  };
+  scheduleHeartbeat();
 
   // ---- periodic work ----
   let retrying = false;
@@ -245,6 +258,7 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
       profile = loadProfile(profilePath);
       reconcileTrackedChats(db, profile.trackedGroups);
       scheduler.reschedule();
+      scheduleHeartbeat(); // follows a timezone change
       log.info('profile reloaded');
     } catch (err) {
       log.error({ err }, 'profile.yaml is invalid; keeping the previous profile');
@@ -299,7 +313,7 @@ export async function startApp(cfg: Config): Promise<void> {
   const app = await startAppWith({
     cfg, db, llm, logger,
     connectWa: (onEvent, hooks) => createBaileysWa(cfg, onEvent, {
-      logger, onHistorySet: hooks.onHistorySet, onBeforeSend: hooks.onBeforeSend, onDecryptFailure: hooks.onDecryptFailure,
+      logger, onHistorySet: hooks.onHistorySet, onBeforeSend: hooks.onBeforeSend, onDecryptFailure: hooks.onDecryptFailure, onOpen: hooks.onOpen,
     }),
   });
   logger.info('whatsapp agent running');

@@ -197,8 +197,10 @@ export interface BaileysOptions {
    * Defaults to logging fatal and exiting with that code.
    */
   onFatal?: (exitCode: number, message: string) => void;
-  /** A message couldn't be decrypted; `fromMe` = sent from the owner's own phone. */
-  onDecryptFailure?: (fromMe: boolean) => void;
+  /** A message couldn't be decrypted (see RetryLoggerHooks). */
+  onDecryptFailure?: (f: { fromMe: boolean; id: string; messageType: string }) => void;
+  /** The connection (re)opened. */
+  onOpen?: () => void;
 }
 
 /** Connects (showing a QR code if needed) and resolves once the first connection is open. */
@@ -268,6 +270,7 @@ export async function createBaileysWa(
         own ??= ids;
         if (!own.lid && ids.lid && ids.jid === own.jid) own.lid = ids.lid;
         log.info({ selfChatIds: own.lid ? 'phone+lid' : 'phone-only' }, 'connected');
+        try { opts.onOpen?.(); } catch { /* ignore */ }
         void refreshGroups(s);
         resolveOpen(own);
       }
@@ -319,8 +322,10 @@ export async function createBaileysWa(
       const s = sock;
       if (!s?.user?.id) return false;
       try {
-        await s.onWhatsApp(jidNormalizedUser(s.user.id));
-        return true;
+        // On a dead link Baileys' query swallows its own 60 s timeout and resolves undefined,
+        // so only a real (array) answer counts as "WhatsApp answered".
+        const r = await s.onWhatsApp(jidNormalizedUser(s.user.id));
+        return Array.isArray(r);
       } catch {
         return false;
       }

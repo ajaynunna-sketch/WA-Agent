@@ -34,8 +34,8 @@ export interface BaileysLogger {
 }
 
 export interface RetryLoggerHooks {
-  /** A message could not be decrypted; `fromMe` = it was sent from the owner's own phone. */
-  onDecryptFailure?(fromMe: boolean): void;
+  /** A message could not be decrypted (`fromMe` = sent from the owner's own WhatsApp; `messageType` 'skmsg' = group). */
+  onDecryptFailure?(f: { fromMe: boolean; id: string; messageType: string }): void;
 }
 
 export function retryAwareLogger(base: Sink, hooks: RetryLoggerHooks = {}): BaileysLogger {
@@ -53,10 +53,12 @@ export function retryAwareLogger(base: Sink, hooks: RetryLoggerHooks = {}): Bail
       if (msg && RETRY_MESSAGES.has(msg)) { base.error(summarize(obj), msg); return; }
       if (msg === 'failed to decrypt message') {
         // Common and usually self-healing (WhatsApp retries); log a summary without contact ids.
-        const o = (obj ?? {}) as { key?: { id?: string; fromMe?: boolean }; err?: { message?: string } };
+        const o = (obj ?? {}) as { key?: { id?: string; fromMe?: boolean }; err?: { message?: string }; messageType?: string };
         const fromMe = !!o.key?.fromMe;
         base.warn({ ids: o.key?.id ? [o.key.id] : [], fromMe, error: o.err?.message }, msg);
-        try { hooks.onDecryptFailure?.(fromMe); } catch { /* never break Baileys' logging */ }
+        try {
+          hooks.onDecryptFailure?.({ fromMe, id: o.key?.id ?? '', messageType: o.messageType ?? '' });
+        } catch { /* never break Baileys' logging */ }
         return;
       }
       base.error(obj, msg);
