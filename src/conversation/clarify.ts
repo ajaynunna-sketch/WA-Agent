@@ -3,6 +3,7 @@ import { clearPendingActions, insertPendingAction, latestPendingAction } from '.
 import { contentWords } from './references.js';
 import type { ItemVerb } from './shortcuts.js';
 import type { OwnerAction } from './types.js';
+import type { IntentId } from './intent-bank.js';
 
 export const CLARIFY_TTL_MS = 10 * 60_000;
 export const MAX_OPTIONS = 3;
@@ -10,7 +11,9 @@ export const MAX_OPTIONS = 3;
 export interface ClarifyOption { label: string; action: OwnerAction }
 /** "Which number is it in the digest?": a bare number reply acts with `verb` on that item of digest `digestId`. */
 export interface ItemPick { verb: ItemVerb; digestId: number }
-export interface Clarification { question: string; options: ClarifyOption[]; pick?: ItemPick }
+/** "I think you want to … — is that right?": the matched intent and the owner's words, learned on a yes. */
+export interface IntentCheck { intent: IntentId; text: string }
+export interface Clarification { question: string; options: ClarifyOption[]; pick?: ItemPick; check?: IntentCheck }
 interface ClarifyPayload extends Clarification { kind: 'clarify' }
 
 /** Replaces any pending action with this question and returns the text to send. */
@@ -28,6 +31,14 @@ export function askItemNumber(db: Db, now: number, question: string, pick: ItemP
   return question;
 }
 
+/** Stores a one-option clarification for an intent check and returns the question to send. */
+export function askIntentCheck(db: Db, now: number, describe: string, action: OwnerAction, check: IntentCheck): string {
+  const question = `I think you want to ${describe} — is that right?`;
+  clearPendingActions(db);
+  insertPendingAction(db, now, { kind: 'clarify', question, options: [{ label: describe, action }], check } satisfies ClarifyPayload);
+  return question;
+}
+
 export function pendingClarification(db: Db, now: number): Clarification | null {
   const row = latestPendingAction<Partial<ClarifyPayload>>(db);
   if (!row || row.payload.kind !== 'clarify' || !row.payload.options) return null;
@@ -35,6 +46,7 @@ export function pendingClarification(db: Db, now: number): Clarification | null 
   return {
     question: row.payload.question ?? '', options: row.payload.options,
     ...(row.payload.pick ? { pick: row.payload.pick } : {}),
+    ...(row.payload.check ? { check: row.payload.check } : {}),
   };
 }
 

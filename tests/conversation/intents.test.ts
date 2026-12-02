@@ -4,7 +4,7 @@ import { openDb } from '../../src/db/schema.js';
 import { addIntentExample, getIntentVectors, listIntentExamples, putIntentVectors } from '../../src/db/repo.js';
 import { INTENT_BANK, INTENT_IDS, MULTILINGUAL_EXAMPLES, type IntentId } from '../../src/conversation/intent-bank.js';
 import {
-  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher,
+  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher, dot,
 } from '../../src/conversation/intents.js';
 import { FakeLlm, fakeEmbedding } from '../fakes.js';
 import type { LlmClient, Priority } from '../../src/types.js';
@@ -307,5 +307,13 @@ describe('createIntentMatcher', () => {
     ];
     const m = await createIntentMatcher({ db, llm, embedModel: MODEL, bank: two }).match('q');
     expect(m).toMatchObject({ intent: 'end_trial', decision: 'check' });
+  });
+});
+
+describe('dot', () => {
+  it('multiplies equal-length vectors and returns -Infinity for mismatched lengths', () => {
+    expect(dot(new Float32Array([1, 0]), new Float32Array([0.5, 0.5]))).toBeCloseTo(0.5);
+    expect(dot(new Float32Array([1, 0, 0]), new Float32Array([1, 0]))).toBe(-Infinity);
+    expect(dot(new Float32Array([1]), new Float32Array([1, 0, 0]))).toBe(-Infinity);
   });
 });

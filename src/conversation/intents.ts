@@ -65,8 +65,9 @@ function normalised(v: readonly number[]): Float32Array {
   return out;
 }
 
-/** Callers only pass vectors of equal length (entries of another length are ignored). */
-function dot(a: Float32Array, b: Float32Array): number {
+/** Cosine of two normalised vectors; -Infinity when their lengths differ (they cannot be compared). */
+export function dot(a: Float32Array, b: Float32Array): number {
+  if (a.length !== b.length) return -Infinity;
   let s = 0;
   for (let i = 0; i < a.length; i++) s += a[i]! * b[i]!;
   return s;

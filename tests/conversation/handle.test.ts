@@ -12,6 +12,8 @@ import { HELP_TEXT } from '../../src/conversation/help.js';
 import { pendingClarification } from '../../src/conversation/clarify.js';
 import { createRouter, MODEL_DOWN_REPLY, describeFailure } from '../../src/wa/router.js';
 import { FakeLlm, FakeWa, makeMsg } from '../fakes.js';
+import { createIntentMatcher, type IntentMatch, type IntentMatcher } from '../../src/conversation/intents.js';
+import { INTENT_BANK, type IntentId } from '../../src/conversation/intent-bank.js';
 
 const NOW = 1_800_000_000_000;
 const SELF = '910000000000@s.whatsapp.net';
@@ -566,4 +568,245 @@ describe('digest guard: more digest phrasings', () => {
       expect(await s.say(text)).toBe('');
       expect(s.deps.runDigestNow).toHaveBeenCalled();
     });
+});
+
+/** A matcher that answers from a fixed table and records what it learns. */
+function stubIntents(table: Record<string, [IntentId, 'act' | 'check']>): IntentMatcher & { learned: [IntentId, string][]; asked: string[] } {
+  const learned: [IntentId, string][] = [];
+  const asked: string[] = [];
+  return {
+    learned, asked,
+    async match(text): Promise<IntentMatch | null> {
+      asked.push(text);
+      const hit = table[text];
+      if (!hit) return null;
+      return { intent: hit[0], score: hit[1] === 'act' ? 0.9 : 0.75, margin: 0.1, decision: hit[1] };
+    },
+    async learn(intent, text) { learned.push([intent, text]); },
+  };
+}
+const UNDERSTAND = 'You work out what a business owner means';
+const understood = (llm: FakeLlm): boolean => llm.calls.some((c) => c.system.includes(UNDERSTAND));
+const describeOf = (id: IntentId): string => INTENT_BANK.find((b) => b.id === id)!.describe;
+
+describe('intent matching (step 4)', () => {
+  it('"what have learned" lists what was learned without an understand call', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'what have learned': ['show_learned', 'act'] });
+    expect(await s.say('what have learned')).toContain("haven't learned");
+    expect(understood(s.llm)).toBe(false);
+  });
+
+  it('"pls pause the digests" pauses', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'pls pause the digests': ['pause', 'act'] });
+    expect(await s.say('pls pause the digests')).toContain('Paused');
+    expect(s.profile.paused).toBe(true);
+  });
+
+  it('"band karo digest" pauses through the real matcher, with no understand call', async () => {
+    const s = setup();
+    s.deps.intents = createIntentMatcher({ db: s.db, llm: s.llm, embedModel: 'fake', now: () => NOW });
+    expect(await s.say('band karo digest')).toContain('Paused');
+    expect(s.profile.paused).toBe(true);
+    expect(understood(s.llm)).toBe(false);
+    expect(s.llm.calls.every((c) => c.kind === 'embed')).toBe(true);
+  });
+
+  it('"send digest at 9 and 7" sets the digest times to 09:00 and 19:00', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'send digest at 9 and 7': ['digest_times', 'act'] });
+    expect(await s.say('send digest at 9 and 7')).toMatch(/^Done/);
+    expect(s.profile.digest.times).toEqual(['09:00', '19:00']);
+    expect(s.deps.onDigestSettingsChanged).toHaveBeenCalled();
+    expect(understood(s.llm)).toBe(false);
+  });
+
+  it('a confident question goes straight to the answer, skipping understand', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'kumar payment pampada': ['question', 'act'] });
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    expect(await s.say('kumar payment pampada')).not.toBe('');
+    expect(s.llm.calls.some((c) => c.system.includes("route a business owner's question"))).toBe(true);
+    expect(understood(s.llm)).toBe(false);
+  });
+
+  it('a missing required field gets one plain question', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'stop watching that grp': ['untrack_group', 'act'] });
+    expect(await s.say('stop watching that grp')).toBe('Which group number? Send "list my groups" to see them.');
+    expect(understood(s.llm)).toBe(false);
+  });
+
+  it('digest_now runs a digest even without the word digest', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'kya chal raha hai sab': ['digest_now', 'act'] });
+    expect(await s.say('kya chal raha hai sab')).toBe('');
+    expect(s.deps.runDigestNow).toHaveBeenCalledWith({});
+  });
+
+  it('missed-call intent answers from the call records', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'evaru call chesaru': ['missed_calls', 'act'] });
+    expect(await s.say('evaru call chesaru')).toBe('No missed calls in the last 7 days.');
+  });
+
+  it('forget a rule via intent needs a confirmation', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, rules: [{ id: 1, text: 'Payments are urgent', createdAt: '2026-12-01' }] });
+    s.deps.intents = stubIntents({ 'that rule 1 hatao yaar': ['forget_rule', 'act'] });
+    expect(await s.say('that rule 1 hatao yaar')).toContain('Reply "yes" to confirm');
+    expect(s.profile.rules).toHaveLength(1);
+    expect(await s.say('yes')).toMatch(/^Done/);
+    expect(s.profile.rules).toHaveLength(0);
+  });
+
+  it('done on several items via intent needs a confirmation', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ '1 and 2 aipoyayi': ['items_done', 'act'] });
+    const r = await s.say('1 and 2 aipoyayi');
+    expect(r).toContain('Reply "yes" to confirm');
+    expect(s.item(s.a.id).status).toBe('open');
+    expect(await s.say('avunu')).toMatch(/^Done/);
+    expect(s.item(s.a.id).status).toBe('closed');
+    expect(s.item(s.b.id).status).toBe('closed');
+  });
+
+  it('done on one item via intent acts straight away', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ '2 aipoyindi': ['items_done', 'act'] });
+    expect(await s.say('2 aipoyindi')).toContain('closed "invoice pending"');
+  });
+
+  it('a check asks "I think you want to … — is that right?"; "yes" runs it and learns the wording', async () => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['pause', 'check'] });
+    s.deps.intents = intents;
+    expect(await s.say('hold the summaries for a bit')).toBe(`I think you want to ${describeOf('pause')} — is that right?`);
+    expect(s.profile.paused).toBe(false);
+    expect(await s.say('yes')).toContain('Paused');
+    expect(s.profile.paused).toBe(true);
+    expect(intents.learned).toEqual([['pause', 'hold the summaries for a bit']]);
+    expect(pendingClarification(s.db, NOW)).toBeNull();
+  });
+
+  it.each(['avunu', 'sari', 'haan'])('"%s" answers a check with yes', async (yes) => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['pause', 'check'] });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    expect(await s.say(yes)).toContain('Paused');
+    expect(intents.learned).toHaveLength(1);
+  });
+
+  it('"no" to a check asks what they want; a confident follow-up runs and the first wording is learned under it', async () => {
+    const s = setup();
+    const intents = stubIntents({
+      'hold the summaries for a bit': ['resume', 'check'],
+      'i mean stop the digests for now': ['pause', 'act'],
+    });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    expect(await s.say('no')).toBe('OK — what would you like me to do?');
+    expect(s.profile.paused).toBe(false);
+    expect(pendingClarification(s.db, NOW)).toBeNull();
+    expect(await s.say('i mean stop the digests for now')).toContain('Paused');
+    expect(intents.learned).toEqual([['pause', 'hold the summaries for a bit']]);
+  });
+
+  it('after "no", a shortcut follow-up also teaches the first wording', async () => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['resume', 'check'] });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    await s.say('no');
+    expect(await s.say('pause')).toContain('Paused');
+    expect(intents.learned).toEqual([['pause', 'hold the summaries for a bit']]);
+  });
+
+  it('a confident "that\'s not it" also says no to a check', async () => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['resume', 'check'], 'thats not it': ['cancel', 'act'] });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    expect(await s.say('thats not it')).toBe('OK — what would you like me to do?');
+  });
+
+  it('the correction is forgotten after 10 minutes, and only the next message counts', async () => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['resume', 'check'] });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    await s.say('no');
+    s.tick(11 * 60_000);
+    await s.say('pause');
+    expect(intents.learned).toEqual([]);
+    await s.say('hold the summaries for a bit');
+    await s.say('no');
+    await s.say('help');
+    await s.say('pause');
+    expect(intents.learned).toEqual([['help', 'hold the summaries for a bit']]);
+  });
+
+  it('a check lapses when the next message is something else, so a later "yes" does not run it', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'hold the summaries for a bit': ['pause', 'check'] });
+    await s.say('hold the summaries for a bit');
+    expect(await s.say('help')).toBe(HELP_TEXT);
+    expect(await s.say('yes')).toBe("There's nothing waiting for a yes right now.");
+    expect(s.profile.paused).toBe(false);
+  });
+
+  it('"vaddu" declines a check', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'hold the summaries for a bit': ['pause', 'check'] });
+    await s.say('hold the summaries for a bit');
+    expect(await s.say('vaddu')).toBe('OK — what would you like me to do?');
+  });
+
+  it('yes to a check on a destructive intent still asks for the usual confirmation', async () => {
+    const s = setup();
+    s.deps.setProfile({ ...s.profile, rules: [{ id: 1, text: 'Payments are urgent', createdAt: '2026-12-01' }] });
+    const intents = stubIntents({ 'rule 1 pakkaki pettu': ['forget_rule', 'check'] });
+    s.deps.intents = intents;
+    expect(await s.say('rule 1 pakkaki pettu')).toBe(`I think you want to ${describeOf('forget_rule')} — is that right?`);
+    expect(await s.say('yes')).toContain('Reply "yes" to confirm');
+    expect(s.profile.rules).toHaveLength(1);
+    expect(intents.learned).toEqual([['forget_rule', 'rule 1 pakkaki pettu']]);
+    expect(await s.say('yes')).toMatch(/^Done/);
+    expect(s.profile.rules).toHaveLength(0);
+  });
+
+  it('a check-level question falls through to understand instead of asking', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'hmm sharma thing': ['question', 'check'] });
+    s.llm.queueJson({ kind: 'help' });
+    expect(await s.say('hmm sharma thing')).toBe(HELP_TEXT);
+  });
+
+  it('an unmatched message goes to understand as before', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({});
+    s.llm.queueJson({ kind: 'help' });
+    expect(await s.say('hmm what now')).toBe(HELP_TEXT);
+    expect(understood(s.llm)).toBe(true);
+  });
+
+  it('an embed failure falls back to understand', async () => {
+    const s = setup();
+    s.deps.intents = createIntentMatcher({ db: s.db, llm: s.llm, embedModel: 'fake', now: () => NOW });
+    s.llm.failNext(new Error('embed model down'));
+    s.llm.queueJson({ kind: 'help' });
+    expect(await s.say('band karo digest')).toBe(HELP_TEXT);
+    expect(understood(s.llm)).toBe(true);
+    expect(s.profile.paused).toBe(false);
+  });
+
+  it('shortcuts still win before the matcher is asked', async () => {
+    const s = setup();
+    const intents = stubIntents({});
+    s.deps.intents = intents;
+    await s.say('2 done');
+    expect(intents.asked).toEqual([]);
+  });
 });

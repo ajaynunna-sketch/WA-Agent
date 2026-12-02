@@ -12,6 +12,7 @@ import type { WaEvent } from './ingest/normalize.js';
 import { expireStale } from './items/classify.js';
 import type { CommandDeps } from './commands/commands.js';
 import { handleOwnerMessage } from './conversation/handle.js';
+import { createIntentMatcher } from './conversation/intents.js';
 import { createInterview } from './onboarding/interview.js';
 import { createPersonaOnboarding, mergePersona } from './onboarding/persona.js';
 import { startDigestScheduler } from './digest/scheduler.js';
@@ -143,10 +144,12 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
     llm, wa: agentWa, db, profilePath, getProfile, setProfile, personaPath: join(cfg.dataDir, 'persona.md'),
     log: (msg, err) => log.error({ err, module: 'onboarding' }, msg),
   });
+  // Matches any wording of a command by meaning (local embeddings; bank vectors cached in the DB).
+  const intents = createIntentMatcher({ db, llm, embedModel: cfg.embedModel, now });
   const router = createRouter({
     db, wa: agentWa, interview, persona, getProfile,
     converse: (m) => handleOwnerMessage({
-      ...cmdDeps, now,
+      ...cmdDeps, now, intents,
       mergePersona: (text) => mergePersona({ ...cmdDeps, now: now() }, text),
       // The last agent message (a digest or a group list) is the context for parsing a setting.
       lastDigestText: () => lastAgentText ?? lastDigest(db)?.content ?? null,

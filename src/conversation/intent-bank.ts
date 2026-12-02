@@ -642,10 +642,10 @@ const BASE_BANK: IntentBankEntry[] = [
       'any missed calls since monday',
       'who called me when i was busy',
       'mised calls',
-      'kisne call kiya',
+      'kisne missed call kiya',
       'missed call dikhao',
       'aaj kiske missed call aaye',
-      'kal kisne call kiya',
+      'kal kisne missed call kiya',
       'did sharma give me a missed call',
       'whatsapp missed calls',
       'missed calls while i was busy',
@@ -804,7 +804,7 @@ export const MULTILINGUAL_EXAMPLES: readonly MultilingualExample[] = [
 
   ...ml('missed_calls', 'te', ['missed calls unnaya', 'evaru call chesaru', 'ivvala evaru call chesaru'], ['మిస్డ్ కాల్స్ ఉన్నాయా']),
   ...ml('missed_calls', 'ta', ['missed call irukka', 'yaaru call panna', 'inniku yaaru call pannaanga'], ['மிஸ்டு கால் இருக்கா']),
-  ...ml('missed_calls', 'hi', ['koi missed call?', 'kisne call kiya', 'koi missed call aaya tha'], ['किसने कॉल किया']),
+  ...ml('missed_calls', 'hi', ['koi missed call?', 'kisne missed call kiya', 'koi missed call aaya tha'], ['किसने कॉल किया']),
 
   ...ml('question', 'te', ['sharma reply ichada', 'kumar payment pampada', 'priya em cheppindi'], ['శర్మ రిప్లై ఇచ్చాడా']),
   ...ml('question', 'ta', ['sharma reply pannaara', 'kumar payment anuppinaara', 'priya enna sonnanga'], ['ஷர்மா ரிப்ளை பண்ணாரா']),

@@ -47,6 +47,8 @@ export async function executeItemAction(
   ref: DigestRef,
   numbers: number[],
   verb: ItemVerb,
+  /** "Done" on several items asks for a yes first (an intent match never closes several items alone). */
+  opts: { confirm?: boolean } = {},
 ): Promise<string> {
   const { db, now } = deps;
   const max = ref.entries.reduce((m, e) => Math.max(m, e.n), 0);
@@ -72,7 +74,7 @@ export async function executeItemAction(
     });
   }
 
-  if (verb.kind === 'done') return done(deps, ref, numbers, resolved);
+  if (verb.kind === 'done') return done(deps, ref, numbers, resolved, opts.confirm === true);
 
   // label acts on tasks, not files
   if (resolved.some((r) => !r.item)) {
@@ -113,7 +115,7 @@ const wasWere = (ns: number[]): string => (ns.length === 1 ? 'was' : 'were');
  * Closes the open (or stale) items among `resolved` and explains the rest: already closed, files,
  * items that no longer exist. One undo entry covers exactly what this message closed.
  */
-function done(deps: CommandDeps & { now: number }, ref: DigestRef, numbers: number[], resolved: Resolved[]): string {
+function done(deps: CommandDeps & { now: number }, ref: DigestRef, numbers: number[], resolved: Resolved[], confirmMany = false): string {
   const { db, now } = deps;
   const files: number[] = [];
   const missing: number[] = [];
@@ -135,8 +137,10 @@ function done(deps: CommandDeps & { now: number }, ref: DigestRef, numbers: numb
   if (open.length === 0) return notes;
 
   const quoted = open.map((x) => JSON.stringify(clean(x.item.summary, 80))).join(', ');
-  if (now - ref.sentAt > STALE_MS && !ref.quoted) {
-    const ask = stash(deps, now, `close ${open.length === 1 ? 'this item' : `these ${open.length} items`} from an older digest: ${quoted}`, { t: 'close', ids: open.map((x) => x.item.id) });
+  const stale = now - ref.sentAt > STALE_MS && !ref.quoted;
+  if (stale || (confirmMany && open.length > 1)) {
+    const what = open.length === 1 ? 'this item' : `these ${open.length} items`;
+    const ask = stash(deps, now, `close ${what}${stale ? ' from an older digest' : ''}: ${quoted}`, { t: 'close', ids: open.map((x) => x.item.id) });
     return notes ? `${notes}\n${ask}` : ask;
   }
   for (const x of open) closeItem(db, x.item.id, 'command', now);

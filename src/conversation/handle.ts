@@ -1,5 +1,6 @@
 // The conversation layer: turns any owner message in the self-chat into one action.
-// Order: pending clarification → shortcut (no LLM) → understand (one small LLM call) → dispatch.
+// Order: pending clarification → shortcut (no LLM) → missed-call questions → intent match (local
+// embeddings) → understand (one small LLM call) → dispatch.
 import type { Db } from '../db/schema.js';
 import { detectCallQuestion, missedCallsReply } from './calls.js';
 import type { NormalizedMessage } from '../types.js';
@@ -9,14 +10,17 @@ import { PENDING_TTL_MS, executeCommand, parseCommand, type Command, type Comman
 import { matchShortcut, type ItemVerb, type Shortcut } from './shortcuts.js';
 import { contentWords, currentDigestRef, matchEntriesByText, type DigestRef } from './references.js';
 import {
-  CLARIFY_TTL_MS, askClarification, askItemNumber, pendingClarification, pickedNumber, resolveChoice,
-  type Clarification, type ClarifyOption, type ItemPick,
+  CLARIFY_TTL_MS, askClarification, askIntentCheck, askItemNumber, pendingClarification, pickedNumber, resolveChoice,
+  type Clarification, type ClarifyOption, type IntentCheck, type ItemPick,
 } from './clarify.js';
 import { executeItemAction } from './item-actions.js';
 import { understand, type Understanding } from './understand.js';
 import { learnFeedback } from './feedback.js';
 import { HELP_TEXT } from './help.js';
 import type { OwnerAction } from './types.js';
+import type { IntentMatch, IntentMatcher } from './intents.js';
+import { INTENT_BANK, type IntentId } from './intent-bank.js';
+import { namedNumbers, toAction } from './intent-params.js';
 
 export type { OwnerAction } from './types.js';
 
@@ -26,19 +30,19 @@ export type ConversationDeps = CommandDeps & {
   lastDigestText: () => string | null;
   /** Merges a self-description into the profile (persona). Without it, persona text is learned as feedback. */
   mergePersona?: (text: string) => Promise<string>;
+  /** Meaning-based matcher for any wording; without it, unmatched messages go straight to understand. */
+  intents?: IntentMatcher;
 };
 
 export const NO_DIGEST_REPLY = 'I haven\'t sent you a digest yet — say "digest" to get one.';
 export const NO_NUMBERS_REPLY = 'That digest doesn\'t have numbered items — say "digest" for a fresh one.';
 export const WHICH_NUMBER = 'I couldn\'t tell which item you mean. Which number is it in the digest?';
+export const CHECK_DECLINED_REPLY = 'OK — what would you like me to do?';
 export const PERSONA_PROMPT = 'Go ahead — send it in one message, like "here\'s more about me: I run a bakery and most orders come on WhatsApp".';
 /** More description matches than this are still listed, up to this many. */
 const MAX_MATCH_OPTIONS = 6;
 /** Shortcuts that are clearly a new request: while a clarification is pending they run and replace it. */
 const INTERRUPTS: ReadonlySet<Shortcut['t']> = new Set(['items', 'digest', 'ack', 'command', 'persona']);
-const ORDINAL_WORDS: Record<string, number> = {
-  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
-};
 const HELP_LINE = 'Or say "help" for examples.';
 const MIN_HOURS = 1;
 // The small model often labels questions as digest requests ("did anyone ask for an appointment in the
@@ -60,6 +64,11 @@ const MAX_HOURS = 720;
 
 /** When the last clarification was asked, per database (for "second clarification in a row"). */
 const lastAsked = new WeakMap<Db, number>();
+/** The words of an intent check the owner said "no" to: learned under the intent of their next message. */
+const declined = new WeakMap<Db, { text: string; at: number }>();
+const DESCRIBE = new Map<IntentId, string>(INTENT_BANK.map((b) => [b.id, b.describe]));
+/** Intents never asked about with "I think you want to …": a question is answered, yes/no fall through. */
+const NO_CHECK: ReadonlySet<IntentId> = new Set(['question', 'confirm', 'cancel']);
 
 interface Turn {
   deps: ConversationDeps;
@@ -71,6 +80,8 @@ interface Turn {
   wasPending: boolean;
   /** Set when this turn's reply is a clarifying question. */
   clarified?: boolean;
+  /** Words of an intent check declined by the previous message (within 10 minutes), to learn under this one's intent. */
+  declined: string | null;
 }
 
 /** Words that name an action or a label, not which item is meant ("I replied to Kumar" is about Kumar). */
@@ -175,12 +186,12 @@ function ask(turn: Turn, text: string): Promise<string> {
     turn.quotedText ? { context: turn.quotedText } : {});
 }
 
-async function itemAction(turn: Turn, ref: DigestRef | null, numbers: number[], verb: ItemVerb): Promise<string> {
+async function itemAction(turn: Turn, ref: DigestRef | null, numbers: number[], verb: ItemVerb, confirm = false): Promise<string> {
   if (!ref) return NO_DIGEST_REPLY;
   // Numbers against a digest from before numbering: say so rather than guess. (A description of an item
   // is answered as a question instead, in itemsByUnderstanding.)
   if (ref.entries.length === 0) return NO_NUMBERS_REPLY;
-  return executeItemAction({ ...turn.deps, now: turn.now }, ref, numbers, verb);
+  return executeItemAction({ ...turn.deps, now: turn.now }, ref, numbers, verb, { confirm });
 }
 
 async function settingAction(turn: Turn, text: string): Promise<string> {
@@ -222,7 +233,7 @@ async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
     case 'items': {
       // Numbers from a clarification belong to the digest its options were built from.
       const ref = action.digestId !== undefined ? refById(turn, action.digestId) : refFor(turn);
-      return itemAction(turn, ref, action.numbers, action.verb);
+      return itemAction(turn, ref, action.numbers, action.verb, action.confirm === true);
     }
     case 'question': return questionAction(turn, action.text);
     case 'feedback': return feedbackAction(turn, action.text);
@@ -231,6 +242,7 @@ async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
       if (!action.text.trim()) return PERSONA_PROMPT;
       return deps.mergePersona ? deps.mergePersona(action.text) : feedbackAction(turn, action.text);
     case 'help': return HELP_TEXT;
+    case 'calls': return missedCallsReply(deps.db, deps.getProfile(), turn.now, action);
     case 'ack': return ''; // "thanks", "👍": nothing to send
     case 'command': return executeCommand(deps, action.cmd, turn.now);
     case 'confirm': case 'cancel': case 'undo': case 'list_groups': case 'show_learned':
@@ -249,16 +261,6 @@ function verbFrom(u: Understanding, text: string): ItemVerb {
 function descriptiveText(text: string, label: string | undefined): string {
   const drop = new Set([...ACTION_WORDS, ...contentWords(label ?? '')]);
   return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !drop.has(w)).join(' ');
-}
-
-/** The item numbers a message names itself: digits ("2", "#2", "2nd") and ordinal words ("the second one"). */
-function namedNumbers(text: string): Set<number> {
-  const t = text.toLowerCase();
-  // Standalone numbers only ("2", "#2", "2nd"), not amounts of time or percentages ("2 days ago", "5pm", "10%").
-  const ITEM_NUMBER = /(?<![\p{L}\p{N}.:])#?(\d{1,3})(?:st|nd|rd|th)?(?![\p{L}\p{N}%]|[.:]\d|\s*(?:days?|hours?|hrs?|weeks?|mins?|minutes?|am|pm|%)(?![\p{L}]))/gu;
-  const out = new Set([...t.matchAll(ITEM_NUMBER)].map((m) => Number(m[1])));
-  for (const w of t.match(/\p{L}+/gu) ?? []) if (ORDINAL_WORDS[w]) out.add(ORDINAL_WORDS[w]!);
-  return out;
 }
 
 async function itemsByUnderstanding(turn: Turn, ref: DigestRef | null, u: Understanding): Promise<string> {
@@ -310,7 +312,13 @@ export async function handleOwnerMessage(deps: ConversationDeps, m: NormalizedMe
   const pending = pendingClarification(deps.db, now);
   // Quoted text is used only when it quotes one of our own messages (a digest, an answer).
   const quotedText = m.quotedId && isSentByAgent(deps.db, m.quotedId) ? m.quotedText ?? null : null;
-  const turn: Turn = { deps, now, text, quotedId: m.quotedId, quotedText, wasPending: pending !== null };
+  // A declined check is learned from the very next message only.
+  const memo = declined.get(deps.db);
+  declined.delete(deps.db);
+  const turn: Turn = {
+    deps, now, text, quotedId: m.quotedId, quotedText, wasPending: pending !== null,
+    declined: memo && now - memo.at <= CLARIFY_TTL_MS ? memo.text : null,
+  };
   const reply = await respond(turn, pending);
   // "Second clarification in a row" only counts clarifications with nothing else in between.
   if (!turn.clarified) lastAsked.delete(deps.db);
@@ -323,17 +331,68 @@ function confirmPending(deps: ConversationDeps, now: number): boolean {
   return !!row && row.payload.kind !== 'clarify' && now - row.createdAt <= PENDING_TTL_MS;
 }
 
-async function respond(turn: Turn, pending: Clarification | null): Promise<string> {
+/** The intent a shortcut carries out, for learning a declined check's words under it (none for yes/no/thanks). */
+function shortcutIntent(sc: Shortcut): IntentId | null {
+  switch (sc.t) {
+    case 'digest': return 'digest_now';
+    case 'help': case 'undo': case 'list_groups': case 'show_learned': return sc.t;
+    case 'persona': return 'about_me';
+    case 'items': return sc.verb.kind === 'done' ? 'items_done' : sc.verb.kind === 'label' ? 'items_label' : sc.verb.kind === 'show' ? 'items_show' : null;
+    case 'command': {
+      const c = sc.cmd.type;
+      return c === 'forget_rule' || c === 'forget_example' || c === 'untrack_group' || c === 'track_group' || c === 'mute'
+        || c === 'unmute' || c === 'pause' || c === 'resume' || c === 'end_trial' || c === 'tag' ? c : null;
+    }
+    default: return null;
+  }
+}
+
+/** The owner said what they meant after declining a check: their first words are an example of this intent. */
+async function learnDeclined(turn: Turn, intent: IntentId | null): Promise<void> {
+  const words = turn.declined;
+  if (!intent || !words || !turn.deps.intents) return;
+  turn.declined = null;
+  await turn.deps.intents.learn(intent, words);
+}
+
+function declineCheck(turn: Turn, check: IntentCheck): string {
+  clearPendingActions(turn.deps.db);
+  turn.wasPending = false;
+  declined.set(turn.deps.db, { text: check.text, at: turn.now });
+  return CHECK_DECLINED_REPLY;
+}
+
+/** Acts on a confident intent match, or asks "I think you want to … — is that right?"; null to fall through. */
+async function intentAction(turn: Turn, m: IntentMatch | null): Promise<string | null> {
+  const { deps } = turn;
+  if (!m || m.decision === 'none') return null;
+  if (m.decision === 'check' && NO_CHECK.has(m.intent)) return null;
+  const r = await toAction(m.intent, turn.text, { llm: deps.llm, now: turn.now, timezone: deps.getProfile().timezone });
+  if (r === null) return null;
+  if ('needs' in r) return m.decision === 'act' ? r.needs : null;
+  if (m.decision === 'check') {
+    return askIntentCheck(deps.db, turn.now, DESCRIBE.get(m.intent) ?? m.intent, r, { intent: m.intent, text: turn.text });
+  }
+  // Destructive commands (forget, mute, untrack, end trial, done on several items) stash a confirmation here.
+  const reply = await runAction(turn, r);
+  if (m.intent !== 'confirm' && m.intent !== 'cancel') await learnDeclined(turn, m.intent);
+  return reply;
+}
+
+async function respond(turn: Turn, pending: Clarification | null, forced?: Shortcut): Promise<string> {
   const { deps, now, text } = turn;
-  const sc = matchShortcut(text, {
+  const sc = forced ?? matchShortcut(text, {
     now, timezone: deps.getProfile().timezone, clarificationPending: pending !== null, confirmPending: confirmPending(deps, now),
   });
+  let open = pending;
 
   // 1. An answer to the pending clarification — unless the message is clearly a new request.
   if (pending && sc && INTERRUPTS.has(sc.t)) {
     clearPendingActions(deps.db);
     turn.wasPending = false;
+    open = null;
   } else if (pending) {
+    if (pending.check && sc?.t === 'cancel') return declineCheck(turn, pending.check);
     let chosen: OwnerAction | null = null;
     const picked = pending.pick ? (sc?.t === 'choose' ? sc.option : pickedNumber(text)) : null;
     if (pending.pick && picked !== null) {
@@ -358,18 +417,47 @@ async function respond(turn: Turn, pending: Clarification | null): Promise<strin
     if (chosen) {
       clearPendingActions(deps.db);
       turn.wasPending = false; // the clarification was answered
-      return runAction(turn, chosen);
+      const reply = await runAction(turn, chosen);
+      // A "yes" to "I think you want to …": these words now mean that intent.
+      if (pending.check && deps.intents) await deps.intents.learn(pending.check.intent, pending.check.text);
+      return reply;
     }
   }
+  /** A check not answered yes or no lapses once the message turns out to be something else. */
+  const lapseCheck = (): void => {
+    if (!open?.check) return;
+    clearPendingActions(deps.db);
+    turn.wasPending = false;
+    open = null;
+  };
 
   // 2. Shortcuts: no LLM call.
-  if (sc && sc.t !== 'choose') return runAction(turn, sc);
+  if (sc && sc.t !== 'choose') {
+    lapseCheck();
+    const reply = await runAction(turn, sc);
+    await learnDeclined(turn, shortcutIntent(sc));
+    return reply;
+  }
 
-  // 2b. Missed-call questions are answered from the stored call records (no LLM call).
+  // 3. Missed-call questions are answered from the stored call records (no LLM call).
   const profile = deps.getProfile();
   const calls = detectCallQuestion(text, { now, timezone: profile.timezone });
-  if (calls) return missedCallsReply(deps.db, profile, now, calls);
+  if (calls) {
+    lapseCheck();
+    const reply = missedCallsReply(deps.db, profile, now, calls);
+    await learnDeclined(turn, 'missed_calls');
+    return reply;
+  }
 
-  // 3–4. Understand, then dispatch.
+  // 4. Meaning-based intent match (local embeddings). A confident yes/no answers what is pending.
+  const match = deps.intents ? await deps.intents.match(text) : null;
+  if (open && match?.decision === 'act' && (match.intent === 'confirm' || match.intent === 'cancel')) {
+    return respond(turn, open, { t: match.intent });
+  }
+  lapseCheck();
+  const byIntent = await intentAction(turn, match);
+  if (byIntent !== null) return byIntent;
+
+  // 5. Understand, then dispatch.
   return dispatch(turn);
 }

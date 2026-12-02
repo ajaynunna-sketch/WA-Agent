@@ -181,8 +181,9 @@ export function matchShortcut(text: string, ctx: ShortcutCtx): Shortcut | null {
 
   // A bare "ok" says yes only when something is waiting for a yes; otherwise it's just an acknowledgement.
   if (/^(?:ok|okay)$/.test(t) && !ctx.clarificationPending && !ctx.confirmPending) return { t: 'ack' };
-  if (/^(?:yes|yeah|yep|yup|y|ok|okay|sure|confirm|do it|go ahead|yes do it|confirmed)$/.test(t)) return { t: 'confirm' };
-  if (/^(?:no|nope|n|cancel|don't|dont|do not|never mind|nevermind|stop)$/.test(t)) return { t: 'cancel' };
+  // Telugu (avunu, sare), Tamil (aama, sari) and Hindi (haan, ji haan) yes; vaddu / venam / nahi no.
+  if (/^(?:yes|yeah|yep|yup|y|ok|okay|sure|confirm|do it|go ahead|yes do it|confirmed|avunu|sare|sari|aama|haan|haa|ji haan|haan ji)$/.test(t)) return { t: 'confirm' };
+  if (/^(?:no|nope|n|cancel|don't|dont|do not|never mind|nevermind|stop|vaddu|venam|vendam|vendaam|nahi|nahin|nahi ji)$/.test(t)) return { t: 'cancel' };
   if (/^undo(?: that| it| last)?$/.test(t)) return { t: 'undo' };
   if (/^(?:help|what can you do|what do you do)$/.test(t)) return { t: 'help' };
   if (new RegExp(`^${ACK}(?:[\\s,&]+(?:and\\s+)?${ACK})*$`).test(t)) return { t: 'ack' };

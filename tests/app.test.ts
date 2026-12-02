@@ -118,8 +118,10 @@ describe('app', () => {
     expect(s.wa.sent.at(-1)).toContain('You owe Asha the keyword report [1].');
     expect(s.wa.sent.at(-1)).toContain('Sources:');
 
-    // "digest now" was a shortcut (no LLM call); the understand step saw the digest's numbered items
-    expect(s.llm.calls.some((c) => c.user.includes('digest now'))).toBe(false);
+    // "digest now" was a shortcut (no LLM call — the embed calls are the intent bank's, for the question);
+    // the understand step saw the digest's numbered items
+    expect(s.llm.calls.some((c) => c.kind !== 'embed' && c.user.includes('digest now'))).toBe(false);
+    expect(s.llm.calls.some((c) => c.kind === 'embed' && c.user === 'digest now')).toBe(false);
     const understandCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
     expect(understandCalls[0]!.user).toContain('1: "*911111111111* — Send keyword report by Friday');
 

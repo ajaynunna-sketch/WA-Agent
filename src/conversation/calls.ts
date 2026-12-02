@@ -45,14 +45,24 @@ function windowLabel(phrase: string): string {
 export function detectCallQuestion(text: string, ctx: { now: number; timezone: string }): CallQuestion | null {
   const t = text.trim().replace(/\s+/g, ' ');
   if (!CALL_QUESTIONS.some((re) => re.test(t))) return null;
+  return callWindow(t, ctx);
+}
+
+/** The time window a message names ("in the last 2 days", "today"), or the last 7 days when it names none. */
+export function callWindow(text: string, ctx: { now: number; timezone: string }): CallQuestion {
+  return namedWindow(text, ctx) ?? { sinceHours: DEFAULT_HOURS, label: DEFAULT_LABEL };
+}
+
+/** The time window a message names anywhere in it ("… in the last 2 days", "today"), or null. */
+export function namedWindow(text: string, ctx: { now: number; timezone: string }): CallQuestion | null {
+  const t = text.trim().replace(/\s+/g, ' ');
   const phrase = WINDOW_RE.exec(t)?.[0]
     ?.toLowerCase()
     .replace(/^(?:in|over|during|for|from)\s+/, '')
     .replace(/^the\s+/, '');
-  if (!phrase) return { sinceHours: DEFAULT_HOURS, label: DEFAULT_LABEL };
+  if (!phrase) return null;
   const hours = parseWindow(phrase, { ...ctx, clarificationPending: false });
-  if (hours === null) return { sinceHours: DEFAULT_HOURS, label: DEFAULT_LABEL };
-  return { sinceHours: hours, label: windowLabel(phrase) };
+  return hours === null ? null : { sinceHours: hours, label: windowLabel(phrase) };
 }
 
 /** WhatsApp can report one missed call twice (live + history/offline); keep one per chat per minute. */
