@@ -110,7 +110,7 @@ describe('intent-phrases fixture', () => {
 
   it('has the planned size and mix', () => {
     expect(phrases.length).toBeGreaterThanOrEqual(230);
-    expect(phrases.length).toBeLessThanOrEqual(300);
+    expect(phrases.length).toBeLessThanOrEqual(320);
     const share = (f: (p: EvalPhrase) => boolean) => phrases.filter(f).length / phrases.length;
     expect(share((p) => p.lang === 'en')).toBeGreaterThan(0.5);
     expect(share((p) => p.lang === 'hi')).toBeGreaterThan(0.15);
@@ -122,6 +122,10 @@ describe('intent-phrases fixture', () => {
     expect(phrases.filter((p) => p.script === 'native').length).toBeGreaterThanOrEqual(15);
     expect(phrases.filter((p) => p.expect === 'question' && !p.hard).length).toBeGreaterThanOrEqual(20);
     expect(phrases.filter((p) => p.hard).length).toBeGreaterThanOrEqual(15);
+    // Questions with a time window in the owner's other languages must stay questions, not digests.
+    const otherLangHard = phrases.filter((p) => p.hard && p.lang !== 'en' && p.expect === 'question');
+    expect(otherLangHard.length).toBeGreaterThanOrEqual(20);
+    for (const lang of ['hi', 'te', 'ta']) expect(otherLangHard.filter((p) => p.lang === lang).length, lang).toBeGreaterThanOrEqual(5);
     for (const id of INTENT_IDS) expect(phrases.some((p) => p.expect === id), id).toBe(true);
   });
 
@@ -131,6 +135,13 @@ describe('intent-phrases fixture', () => {
     expect(overlap).toEqual([]);
     const keys = phrases.map((p) => evalKey(p.text));
     expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
+  });
+
+  it('is not a bank example with only filler words added or removed ("pls", "the", "my", …)', () => {
+    const FILLER = new Set(['pls', 'please', 'plz', 'u', 'you', 'the', 'a', 'my', 'me', 'to', 'for', 'yaar', 'ji', 'now', 'just', 'can', 'r', 'are']);
+    const core = (t: string): string => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w && !FILLER.has(w)).join(' ');
+    const bankCores = new Set(INTENT_BANK.flatMap((b) => b.examples.map(core)));
+    expect(phrases.filter((p) => bankCores.has(core(p.text))).map((p) => p.text)).toEqual([]);
   });
 
   it('marks native-script phrases correctly', () => {
