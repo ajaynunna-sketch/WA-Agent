@@ -80,16 +80,41 @@ describe('answerQuestion', () => {
     expect(llm.calls.some((c) => c.kind === 'text')).toBe(false);
   });
 
-  it('not-found reply shows closest messages from an unscoped search when the window found nothing', async () => {
+  it('not-found reply shows older closest messages, labelled as older, when the window found nothing', async () => {
     const { db, llm, profile } = setup();
     await store(db, makeMsg({ id: 'old', chatId: '9199@s.whatsapp.net', chatName: 'Other', senderJid: '9199@s.whatsapp.net', senderName: 'Ravi', text: 'refund pending', ts: TS - 90 * 86_400_000 }));
     llm.queueJson({ intent: 'search', client: null, sinceDays: 3, kinds: [] });
     const out = await answerQuestion({ db, llm, profile, now: () => TS }, 'refund pending?');
     expect(out).toContain('from the last 3 days');
-    expect(out).toContain('Closest messages:');
+    expect(out).toContain('Older messages:');
+    expect(out).not.toContain('Closest messages:');
     expect(out).toContain('• Ravi in Other');
     expect(out).toContain('"refund pending"');
     expect(out).toContain('in the last 30 days');
+  });
+
+  it('closest messages respect the time window when one was set', async () => {
+    const { db, llm, profile } = setup();
+    await store(db, makeMsg({ id: 'new', chatId: '9199@s.whatsapp.net', chatName: 'Other', senderJid: '9199@s.whatsapp.net', senderName: 'Ravi', text: 'refund pending', ts: TS - 86_400_000 }));
+    await store(db, makeMsg({ id: 'old', chatId: '9198@s.whatsapp.net', chatName: 'Old chat', senderJid: '9198@s.whatsapp.net', senderName: 'Mohan', text: 'refund pending please', ts: TS - 90 * 86_400_000 }));
+    // open_items with no open items: nothing picked, so the reply lists the closest messages in the window.
+    llm.queueJson({ intent: 'open_items', client: null, sinceDays: 3, kinds: [] });
+    const out = await answerQuestion({ db, llm, profile, now: () => TS }, 'refund pending?');
+    expect(out).toContain('Closest messages:');
+    expect(out).toContain('• Ravi in Other');
+    expect(out).not.toContain('Mohan');
+  });
+
+  it('closest messages for a client come from that client; others are labelled as elsewhere', async () => {
+    const { db, llm, profile } = setup();
+    // Sharma's chats have nothing; another chat mentions the topic.
+    await store(db, makeMsg({ id: 'x', chatId: '9199@s.whatsapp.net', chatName: 'Other', senderJid: '9199@s.whatsapp.net', senderName: 'Ravi', text: 'refund pending', ts: TS }));
+    llm.queueJson({ intent: 'search', client: 'Sharma Traders', sinceDays: null, kinds: [] });
+    const out = await answerQuestion({ db, llm, profile, now: () => TS }, 'refund pending?');
+    expect(out).toContain('I looked through your chats with Sharma Traders');
+    expect(out).toContain('Elsewhere in your chats:');
+    expect(out).not.toContain('Closest messages:');
+    expect(out).toContain('• Ravi in Other');
   });
 
   it('replaces a vague model answer with the built reply and keeps Sources', async () => {
@@ -288,6 +313,7 @@ describe('isVagueAnswer / buildNotFoundReply', () => {
   it('keeps useful partial answers', () => {
     for (const t of [
       "Sharma hasn't replied yet [2]. I can't tell whether he paid from the sources.",
+      "Sharma hasn't replied yet. I can't tell whether he paid from the sources.",
       "He agreed to the quote [1]. I can't determine the delivery date from the messages provided.",
       'The sources do not mention a price, but Sharma said hello [1].',
       'Sharma approved the quote.',

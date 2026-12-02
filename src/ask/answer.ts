@@ -133,11 +133,10 @@ const REFUSAL_RES: RegExp[] = [
 ];
 const isRefusal = (sentence: string): boolean => REFUSAL_RES.some((re) => re.test(sentence));
 
-/** A refusal with nothing useful in it: no [n] citation, and either short or refusal sentences only. */
+/** A refusal with nothing useful in it: no [n] citation, and every sentence a refusal (whatever its length). */
 export function isVagueAnswer(text: string): boolean {
   const t = text.trim();
-  if (/\[\d+\]/.test(t) || !isRefusal(t)) return false;
-  if (t.length < 200) return true;
+  if (!t || /\[\d+\]/.test(t)) return false;
   return t.split(/(?<=[.!?])\s+/).filter(Boolean).every(isRefusal);
 }
 
@@ -146,6 +145,11 @@ const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n -
 export function buildNotFoundReply(a: {
   question: string; scopeNames: string[] | null; sinceDays: number | null;
   closest: NormalizedMessage[]; timezone: string; profile: Profile;
+  /**
+   * Where the closest messages come from: 'scope' (the chats and window searched; the default),
+   * 'elsewhere' (outside the client's chats) or 'older' (all chats, before the window).
+   */
+  closestFrom?: 'scope' | 'elsewhere' | 'older';
 }): string {
   const gist = clip(a.question.trim().replace(/\s+/g, ' ').replace(/[?\s]+$/, ''), 60).replace(/[?\s]+$/, '');
   const scope = a.scopeNames?.length ? `your chats with ${a.scopeNames.join(', ')}` : 'all your chats';
@@ -153,7 +157,8 @@ export function buildNotFoundReply(a: {
   const out = [`I looked through ${scope}${window} and didn't find anything about "${gist}".`];
   const closest = a.closest.slice(0, 3);
   if (closest.length) {
-    out.push('', 'Closest messages:');
+    const heading = { scope: 'Closest messages:', elsewhere: 'Elsewhere in your chats:', older: 'Older messages:' }[a.closestFrom ?? 'scope'];
+    out.push('', heading);
     for (const m of closest) {
       const chat = m.chatName ?? (m.chatId.endsWith('@lid') ? 'a chat' : jidDigits(m.chatId) || m.chatId);
       const body = (m.text ?? m.mediaCaption ?? (m.mediaType ? `sent a ${m.mediaType}` : '')).replace(/\s+/g, ' ').trim();
@@ -202,9 +207,9 @@ export async function answerQuestion(
   const since = intent.sinceDays ? now - intent.sinceDays * DAY_MS : undefined;
   const scopeNames: string[] | null = client ? [client]
     : scope ? [...new Set(scope.map((id) => getChat(db, id)?.name).filter((n): n is string => !!n))].slice(0, 3) : null;
-  const notFound = (closest: NormalizedMessage[]): string => buildNotFoundReply({
+  const notFound = (closest: NormalizedMessage[], closestFrom?: 'scope' | 'elsewhere' | 'older'): string => buildNotFoundReply({
     question, scopeNames: scopeNames?.length ? scopeNames : null, sinceDays: intent.sinceDays, closest,
-    timezone: profile.timezone, profile,
+    timezone: profile.timezone, profile, closestFrom,
   });
 
   const recents = scope
@@ -245,9 +250,18 @@ export async function answerQuestion(
   recents.slice(4).forEach((m) => add({ m }));
   const picked = [...gathered.values()].sort((a, b) => a.m.ts - b.m.ts);
   if (picked.length === 0) {
+    // Closest messages come from the chats and window searched; only when those have none, from
+    // everywhere, said plainly so they are not taken for the client's messages.
     let closest: NormalizedMessage[] = [];
-    try { closest = await searchMessages(db, llm, { text: question, k: 3 }); } catch { /* closest messages are best-effort */ }
-    return notFound(closest);
+    let from: 'scope' | 'elsewhere' | 'older' = 'scope';
+    try {
+      closest = await searchMessages(db, llm, { text: question, chatIds: scope, since, k: 3 });
+      if (closest.length === 0 && (scope || since !== undefined)) {
+        closest = await searchMessages(db, llm, { text: question, k: 3 });
+        from = scope ? 'elsewhere' : 'older';
+      }
+    } catch { /* closest messages are best-effort */ }
+    return notFound(closest, from);
   }
 
   const lines = picked.map(({ m }, i) => {
