@@ -99,6 +99,20 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (digest_id, n)
   );
   `,
+  `
+  CREATE TABLE intent_vectors (
+    model TEXT NOT NULL,
+    text_hash TEXT NOT NULL,
+    vector BLOB NOT NULL,
+    PRIMARY KEY (model, text_hash)
+  );
+  CREATE TABLE intent_examples (
+    id INTEGER PRIMARY KEY,
+    intent TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDb(path: string): Db {

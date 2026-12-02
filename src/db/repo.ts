@@ -458,3 +458,50 @@ export function reconcileTrackedChats(db: Db, groups: readonly { jid: string; na
 export function restoreChatTracking(db: Db, id: string, s: { tracked: number; client: string | null; purpose: string | null }): void {
   db.prepare('UPDATE chats SET tracked = ?, client = ?, purpose = ? WHERE id = ?').run(s.tracked, s.client, s.purpose, id);
 }
+
+// ---------- intent matching ----------
+
+/** Cached embeddings of intent example texts, keyed by (embed model, sha1 of the text). */
+export function getIntentVectors(db: Db, model: string, hashes: readonly string[]): Map<string, Float32Array> {
+  const out = new Map<string, Float32Array>();
+  const CHUNK = 500;
+  for (let i = 0; i < hashes.length; i += CHUNK) {
+    const part = hashes.slice(i, i + CHUNK);
+    const rows = db
+      .prepare(`SELECT text_hash, vector FROM intent_vectors WHERE model = ? AND text_hash IN (${part.map(() => '?').join(',')})`)
+      .all(model, ...part) as { text_hash: string; vector: Buffer }[];
+    for (const r of rows) {
+      const b = r.vector;
+      out.set(r.text_hash, new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+    }
+  }
+  return out;
+}
+
+export function putIntentVectors(db: Db, model: string, rows: readonly { hash: string; vector: Float32Array }[]): void {
+  const ins = db.prepare('INSERT OR REPLACE INTO intent_vectors (model, text_hash, vector) VALUES (?, ?, ?)');
+  db.transaction(() => {
+    for (const r of rows) ins.run(model, r.hash, Buffer.from(r.vector.buffer, r.vector.byteOffset, r.vector.byteLength));
+  })();
+}
+
+export const INTENT_EXAMPLES_CAP = 500;
+
+export interface IntentExample { id: number; intent: string; text: string; createdAt: number }
+
+/** Stores a learned example phrasing; only the newest 500 are kept. */
+export function addIntentExample(db: Db, intent: string, text: string, at: number): number {
+  return db.transaction(() => {
+    const id = Number(db.prepare('INSERT INTO intent_examples (intent, text, created_at) VALUES (?, ?, ?)').run(intent, text, at).lastInsertRowid);
+    db.prepare(
+      `DELETE FROM intent_examples WHERE id NOT IN
+         (SELECT id FROM intent_examples ORDER BY created_at DESC, id DESC LIMIT ?)`,
+    ).run(INTENT_EXAMPLES_CAP);
+    return id;
+  })();
+}
+
+export function listIntentExamples(db: Db): IntentExample[] {
+  const rows = db.prepare('SELECT id, intent, text, created_at FROM intent_examples ORDER BY created_at, id').all() as Row[];
+  return rows.map((r) => ({ id: r.id, intent: r.intent, text: r.text, createdAt: r.created_at }));
+}
