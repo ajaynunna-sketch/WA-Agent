@@ -114,6 +114,30 @@ LLM_MODEL_UNDERSTAND=qwen2.5:3b-instruct-q4_K_M
 
 Save the file. Skip this step if you have 16 GB or more.
 
+#### Make it faster on 8 GB
+
+By default Ollama unloads a model after 5 minutes, so the next message waits while it loads again. These settings keep both models (the chat model and the one that understands your wording) loaded for 30 minutes. Paste each command into Terminal and press Enter:
+
+```bash
+launchctl setenv OLLAMA_KEEP_ALIVE 30m
+```
+
+```bash
+launchctl setenv OLLAMA_MAX_LOADED_MODELS 2
+```
+
+```bash
+launchctl setenv OLLAMA_NUM_PARALLEL 1
+```
+
+Then quit Ollama (click its menu bar icon, then **Quit Ollama**) and open it again. To check, send the assistant a message, then run:
+
+```bash
+ollama ps
+```
+
+You should see the models listed, with about "30 minutes from now" under UNTIL. These settings go away when the Mac restarts; run the three commands again after a restart.
+
 ### 5. Start the assistant
 
 ```bash
@@ -244,6 +268,14 @@ Reply with the number.
 
 Reply with the number. Say "help" any time to see a short list.
 
+When it is fairly sure but not certain, it checks with you first, like this:
+
+```
+I think you want to pause your digests — is that right?
+```
+
+Reply `yes` and it does it. It also remembers that your words mean that, so next time it just does it. Reply `no` and it asks what you would like instead. Say it another way, and it learns what you meant from that too. Anything that deletes or stops something (forgetting a rule, muting a chat, stopping tracking a group, closing several items) always waits for a plain `yes` first.
+
 **Ask questions**
 
 - `what did Sharma say about the invoice?`
@@ -297,7 +329,7 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 
 ## Check how well it understands you
 
-The assistant understands your messages by their meaning, not only by exact words. This check shows how well that works on your Mac, with your own AI model. It sends about 280 test messages (casual English with typos, Hinglish, Telugu and Tamil typed in English letters, and a few in Telugu, Tamil and Hindi script) and counts how many it understood. It does not touch your chats or send anything on WhatsApp. It takes a few minutes.
+The assistant understands your messages by their meaning, not only by exact words. This check shows how well that works on your Mac, with your own AI model. It sends about 300 test messages (casual English with typos, Hinglish, Telugu and Tamil typed in English letters, and a few in Telugu, Tamil and Hindi script) and counts how many it understood. It does not touch your chats or send anything on WhatsApp. It takes a few minutes.
 
 1. Make sure the assistant is running (Docker Desktop shows `llm-proxy` and your assistant as running) and Ollama is open.
 
@@ -392,6 +424,8 @@ Network problems (Wi-Fi changes, the Mac going to sleep, a router restart) do no
 - **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the AI connector (llm-proxy) or Ollama is not running.
 
 ### Upgrade notes
+
+**Upgrading: the first message can be slow.** After an update, the assistant learns its list of example phrases again when it starts. This can take up to a minute. Messages you send during that minute are still answered, just more slowly. After that it is quick again.
 
 **WhatsApp library 7 (Baileys 7.0.0-rc14).** This update changes how the agent stores the WhatsApp login: it now also keeps WhatsApp's "LID" address mappings, which fix the "Waiting for this message" problem. A login saved by the old version was made without them, so after updating, start from a fresh login once for each person:
 
