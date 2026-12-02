@@ -20,7 +20,7 @@ import { HELP_TEXT } from './help.js';
 import type { OwnerAction } from './types.js';
 import type { IntentMatch, IntentMatcher } from './intents.js';
 import { INTENT_BANK, type IntentId } from './intent-bank.js';
-import { andList, namedNumbers, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
+import { andList, namedNumbers, newDigestTimes, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
 
 export type { OwnerAction } from './types.js';
 
@@ -211,6 +211,17 @@ async function settingAction(turn: Turn, text: string): Promise<string> {
       { label: 'teach me a preference', action: { t: 'feedback', text } },
       { label: 'ask a question about your chats', action: { t: 'question', text } },
     ], HELP_LINE);
+  }
+  if (cmd.type === 'set_digest' && cmd.times?.length && cmd.times.every((t) => /^\d{2}:\d{2}$/.test(t))) {
+    // Same rules as the intent path: moving one digest keeps the others, and a shorter schedule is checked first.
+    const current = deps.getProfile().digest.times;
+    const times = newDigestTimes(text, cmd.times, current);
+    const next: Command = { ...cmd, times };
+    if (times.length < current.length) {
+      const describe = `${DESCRIBE.get('digest_times') ?? 'change what time your digests come'} (only ${andList(times)}, instead of ${andList(current)})`;
+      return askIntentCheck(deps.db, turn.now, describe, { t: 'command', cmd: next }, { intent: 'digest_times', text });
+    }
+    return executeCommand(deps, next, turn.now);
   }
   return executeCommand(deps, cmd, turn.now);
 }

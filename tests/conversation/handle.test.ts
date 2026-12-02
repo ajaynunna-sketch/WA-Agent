@@ -209,6 +209,28 @@ describe('handleOwnerMessage', () => {
     expect(s.profile.digest.times).toEqual(['09:00', '19:00']);
   });
 
+  it('a setting with fewer digest times than now asks before replacing the schedule', async () => {
+    const s = setup();
+    s.profile.digest.times = ['09:00', '19:00'];
+    s.llm.queueJson({ kind: 'setting' });
+    s.llm.queueJson({ type: 'set_digest', times: ['20:00'] });
+    const r = await s.say('digests at 8pm from now');
+    expect(r).toContain('only 20:00, instead of 09:00 and 19:00');
+    expect(r).toContain('is that right?');
+    expect(s.profile.digest.times).toEqual(['09:00', '19:00']);
+    await s.say('yes');
+    expect(s.profile.digest.times).toEqual(['20:00']);
+  });
+
+  it('moving one digest through the understand path keeps the other time', async () => {
+    const s = setup();
+    s.profile.digest.times = ['09:00', '19:00'];
+    s.llm.queueJson({ kind: 'setting' });
+    s.llm.queueJson({ type: 'set_digest', times: ['20:00'] });
+    await s.say('move the evening digest to 8pm');
+    expect(s.profile.digest.times).toEqual(['09:00', '20:00']);
+  });
+
   it('a setting the command parser cannot read asks a clarification', async () => {
     const s = setup();
     s.llm.queueJson({ kind: 'setting' });
