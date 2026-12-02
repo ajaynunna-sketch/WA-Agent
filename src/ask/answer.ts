@@ -124,14 +124,21 @@ export function senderOf(m: NormalizedMessage, profile: Profile): string {
     ?? (m.fromMe ? 'You' : m.senderJid.endsWith('@lid') ? 'unknown' : jidDigits(m.senderJid) || m.senderJid);
 }
 
-const VAGUE_RES: RegExp[] = [
-  /\b(cannot|can't|can not|unable|not able)\b[^.\n]{0,60}\b(answer|determine|provide|find|tell)\b[^.\n]{0,80}\b(sources?|information|provided|context|data)\b/i,
-  /\bno (relevant )?information (is )?(available|provided)\b/i,
-  /\bthe (provided )?sources (do|does) not\b/i,
-  /\bnot mentioned in the (provided )?sources\b/i,
+const NOUN = String.raw`(answer|determine|provide|find|tell|enough|mention|information|sources?|messages|chats|context|data)`;
+const REFUSAL_RES: RegExp[] = [
+  new RegExp(String.raw`\b(cannot|can't|can not|couldn't|could not|unable|not able|don't have|do not have|not possible)\b[^.\n]{0,80}\b${NOUN}\b`, 'i'),
+  /\bno (relevant )?(information|mention|record)s?\b/i,
+  /\b(don't|doesn't|do not|does not) (contain|mention|include|say|show)\b/i,
+  /\bnot mentioned in the (provided )?(sources?|messages|chats)\b/i,
 ];
+const isRefusal = (sentence: string): boolean => REFUSAL_RES.some((re) => re.test(sentence));
+
+/** A refusal with nothing useful in it: no [n] citation, and either short or refusal sentences only. */
 export function isVagueAnswer(text: string): boolean {
-  return VAGUE_RES.some((re) => re.test(text));
+  const t = text.trim();
+  if (/\[\d+\]/.test(t) || !isRefusal(t)) return false;
+  if (t.length < 200) return true;
+  return t.split(/(?<=[.!?])\s+/).filter(Boolean).every(isRefusal);
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
@@ -257,7 +264,7 @@ export async function answerQuestion(
   }));
   const ap = buildAnswerPrompt(profile, question, srcs, opts.context);
   let answer = (await llm.text({ ...ap, priority: 'ask', size: 'large' })).trim();
-  if (isVagueAnswer(answer)) answer = notFound(picked.map((p) => p.m).slice(-3).reverse());
+  if (isVagueAnswer(answer)) answer = notFound([]); // the Sources block below already lists the closest messages
   const block = lines.map((l) => `[${l.n}] ${l.name} · ${l.sender} · ${l.when}${l.link ? ` · ${l.link}` : ''}${l.media}`);
   return `${answer}\n\nSources:\n${block.join('\n')}`;
 }

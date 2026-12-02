@@ -100,7 +100,7 @@ describe('answerQuestion', () => {
     const out = await answerQuestion({ db, llm, profile }, 'what is the gst number?');
     expect(out).not.toMatch(/cannot answer/);
     expect(out).toContain("didn't find anything about");
-    expect(out).toContain('Closest messages:');
+    expect(out).not.toContain('Closest messages:');
     expect(out).toContain('Sources:');
   });
 
@@ -275,8 +275,28 @@ describe('answerQuestion is forgiving about the intent step', () => {
 
 describe('isVagueAnswer / buildNotFoundReply', () => {
   it('detects vague phrasings', () => {
-    for (const t of ["I'm unable to determine this from the provided information.", 'The provided sources do not mention it.', 'No relevant information is available.', 'This is not mentioned in the sources.', "I can't find the answer in the sources."]) expect(isVagueAnswer(t)).toBe(true);
-    expect(isVagueAnswer('Sharma approved the quote [1].')).toBe(false);
+    for (const t of [
+      "I'm unable to determine this from the provided information.", 'The provided sources do not mention it.',
+      'No relevant information is available.', 'This is not mentioned in the sources.', "I can't find the answer in the sources.",
+      'The provided messages do not contain information about X.', 'There is no information about X in the sources.',
+      "I'm sorry, but I couldn't find anything about X.", 'Based on the sources, it is not possible to determine X.',
+      "The sources don't mention X.", "I don't have enough information to answer.",
+      'There is no mention of X in the provided sources.', "Unfortunately I couldn't find this in the provided messages.",
+      'I cannot find any mention of the price',
+    ]) expect(isVagueAnswer(t), t).toBe(true);
+  });
+  it('keeps useful partial answers', () => {
+    for (const t of [
+      "Sharma hasn't replied yet [2]. I can't tell whether he paid from the sources.",
+      "He agreed to the quote [1]. I can't determine the delivery date from the messages provided.",
+      'The sources do not mention a price, but Sharma said hello [1].',
+      'Sharma approved the quote.',
+    ]) expect(isVagueAnswer(t), t).toBe(false);
+  });
+  it('treats a long answer as vague only when every sentence is a refusal', () => {
+    const r = "I couldn't find anything about the price in the sources. ".repeat(5);
+    expect(isVagueAnswer(r)).toBe(true);
+    expect(isVagueAnswer(r + 'Sharma was last online on Monday and asked about the delivery schedule for next week.')).toBe(false);
   });
   it('builds the reply with a named scope and window', () => {
     const profile = ProfileSchema.parse({ timezone: 'Asia/Kolkata' });
