@@ -325,7 +325,7 @@ const BASE_BANK: IntentBankEntry[] = [
   },
   {
     id: 'tag',
-    describe: 'label a contact (client, lead, VIP, team, family …)',
+    describe: 'label a contact',
     examples: [
       'tag 9876543210 as Ramesh client',
       '9812345678 is priya, a lead',

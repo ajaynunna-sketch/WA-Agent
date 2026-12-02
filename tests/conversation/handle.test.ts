@@ -613,10 +613,13 @@ describe('intent matching (step 4)', () => {
     expect(s.llm.calls.every((c) => c.kind === 'embed')).toBe(true);
   });
 
-  it('"send digest at 9 and 7" sets the digest times to 09:00 and 19:00', async () => {
+  it('"send digest at 9 and 7" shows the guessed times first, then sets 09:00 and 19:00', async () => {
     const s = setup();
     s.deps.intents = stubIntents({ 'send digest at 9 and 7': ['digest_times', 'act'] });
-    expect(await s.say('send digest at 9 and 7')).toMatch(/^Done/);
+    expect(await s.say('send digest at 9 and 7'))
+      .toBe(`I think you want to ${describeOf('digest_times')} (09:00 and 19:00) — is that right?`);
+    expect(s.profile.digest.times).not.toEqual(['09:00', '19:00']);
+    expect(await s.say('yes')).toMatch(/^Done/);
     expect(s.profile.digest.times).toEqual(['09:00', '19:00']);
     expect(s.deps.onDigestSettingsChanged).toHaveBeenCalled();
     expect(understood(s.llm)).toBe(false);
@@ -782,6 +785,42 @@ describe('intent matching (step 4)', () => {
     s.deps.intents = stubIntents({ 'hmm sharma thing': ['question', 'check'] });
     s.llm.queueJson({ kind: 'help' });
     expect(await s.say('hmm sharma thing')).toBe(HELP_TEXT);
+  });
+
+  it('times with am/pm act straight away', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'digest at 8 in the morning and 6pm': ['digest_times', 'act'] });
+    expect(await s.say('digest at 8 in the morning and 6pm')).toMatch(/^Done/);
+    expect(s.profile.digest.times).toEqual(['08:00', '18:00']);
+  });
+
+  it('a check shows the parsed parameters of a non-stashed intent', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'grp 3 sharma ka hai, SEO wala': ['track_group', 'check'] });
+    s.llm.queueJson({ index: 3, client: 'Sharma', purpose: 'SEO' });
+    expect(await s.say('grp 3 sharma ka hai, SEO wala'))
+      .toBe(`I think you want to ${describeOf('track_group')} (group 3 for Sharma, SEO) — is that right?`);
+  });
+
+  it('after "no", a free-text follow-up (a question) teaches nothing', async () => {
+    const s = setup();
+    const intents = stubIntents({ 'hold the summaries for a bit': ['resume', 'check'], 'did kumar pay?': ['question', 'act'] });
+    s.deps.intents = intents;
+    await s.say('hold the summaries for a bit');
+    await s.say('no');
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    await s.say('did kumar pay?');
+    expect(intents.learned).toEqual([]);
+  });
+
+  it('an intent match on items ignores a number inside a description (understand matches the description)', async () => {
+    const s = setup();
+    s.deps.intents = stubIntents({ 'priya sent the 2 quotes, mark done': ['items_done', 'act'] });
+    s.llm.queueJson({ kind: 'items', items: [], verb: 'done' });
+    await s.say('priya sent the 2 quotes, mark done');
+    expect(understood(s.llm)).toBe(true);
+    expect(s.item(s.b.id).status).toBe('open'); // item 2 is not touched
+    expect(s.item(s.a.id).status).toBe('closed'); // the Priya item, by description
   });
 
   it('an unmatched message goes to understand as before', async () => {

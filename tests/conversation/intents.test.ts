@@ -4,7 +4,7 @@ import { openDb } from '../../src/db/schema.js';
 import { addIntentExample, getIntentVectors, listIntentExamples, putIntentVectors } from '../../src/db/repo.js';
 import { INTENT_BANK, INTENT_IDS, MULTILINGUAL_EXAMPLES, type IntentId } from '../../src/conversation/intent-bank.js';
 import {
-  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher, dot,
+  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher, dot, LEARN_MAX_CHARS,
 } from '../../src/conversation/intents.js';
 import { FakeLlm, fakeEmbedding } from '../fakes.js';
 import type { LlmClient, Priority } from '../../src/types.js';
@@ -315,5 +315,33 @@ describe('dot', () => {
     expect(dot(new Float32Array([1, 0]), new Float32Array([0.5, 0.5]))).toBeCloseTo(0.5);
     expect(dot(new Float32Array([1, 0, 0]), new Float32Array([1, 0]))).toBe(-Infinity);
     expect(dot(new Float32Array([1]), new Float32Array([1, 0, 0]))).toBe(-Infinity);
+  });
+});
+
+describe('matcher limits', () => {
+  it('does not learn texts longer than 200 characters', async () => {
+    const db = openDb(':memory:');
+    const m = createIntentMatcher({ db, llm: new FakeLlm(), embedModel: MODEL, bank: [{ id: 'pause', describe: 'p', examples: ['pause'] }] });
+    expect(LEARN_MAX_CHARS).toBe(200);
+    await m.learn('pause', 'x'.repeat(201));
+    expect(listIntentExamples(db)).toHaveLength(0);
+    await m.learn('pause', 'y'.repeat(200));
+    expect(listIntentExamples(db)).toHaveLength(1);
+  });
+
+  it('a hung query embed gives up after the timeout and returns null', async () => {
+    const db = openDb(':memory:');
+    let hang = false;
+    const llm: LlmClient = {
+      async json<T>(): Promise<T> { throw new Error('no json'); },
+      async text(): Promise<string> { throw new Error('no text'); },
+      embed: (texts: string[]) => (hang ? new Promise<number[][]>(() => {}) : Promise.resolve(texts.map(fakeEmbedding))),
+    };
+    const m = createIntentMatcher({ db, llm, embedModel: MODEL, bank: [{ id: 'pause', describe: 'p', examples: ['pause'] }], queryTimeoutMs: 20 });
+    expect(await m.match('pause')).not.toBeNull();
+    hang = true;
+    const t0 = Date.now();
+    expect(await m.match('pause it')).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });

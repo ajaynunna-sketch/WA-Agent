@@ -8,7 +8,7 @@ import { clearPendingActions, digestEntries, getDigest, isSentByAgent, latestPen
 import { answerQuestion } from '../ask/answer.js';
 import { PENDING_TTL_MS, executeCommand, parseCommand, type Command, type CommandDeps } from '../commands/commands.js';
 import { matchShortcut, type ItemVerb, type Shortcut } from './shortcuts.js';
-import { contentWords, currentDigestRef, matchEntriesByText, type DigestRef } from './references.js';
+import { currentDigestRef, descriptiveText, matchEntriesByText, type DigestRef } from './references.js';
 import {
   CLARIFY_TTL_MS, askClarification, askIntentCheck, askItemNumber, pendingClarification, pickedNumber, resolveChoice,
   type Clarification, type ClarifyOption, type IntentCheck, type ItemPick,
@@ -20,7 +20,7 @@ import { HELP_TEXT } from './help.js';
 import type { OwnerAction } from './types.js';
 import type { IntentMatch, IntentMatcher } from './intents.js';
 import { INTENT_BANK, type IntentId } from './intent-bank.js';
-import { namedNumbers, toAction } from './intent-params.js';
+import { namedNumbers, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
 
 export type { OwnerAction } from './types.js';
 
@@ -69,6 +69,8 @@ const declined = new WeakMap<Db, { text: string; at: number }>();
 const DESCRIBE = new Map<IntentId, string>(INTENT_BANK.map((b) => [b.id, b.describe]));
 /** Intents never asked about with "I think you want to …": a question is answered, yes/no fall through. */
 const NO_CHECK: ReadonlySet<IntentId> = new Set(['question', 'confirm', 'cancel']);
+/** Free-text intents: any wording fits them, so a declined check's words are never learned under them. */
+const FREE_TEXT: ReadonlySet<IntentId> = new Set(['question', 'about_me', 'teach_rule']);
 
 interface Turn {
   deps: ConversationDeps;
@@ -83,13 +85,6 @@ interface Turn {
   /** Words of an intent check declined by the previous message (within 10 minutes), to learn under this one's intent. */
   declined: string | null;
 }
-
-/** Words that name an action or a label, not which item is meant ("I replied to Kumar" is about Kumar). */
-const ACTION_WORDS = new Set([
-  'done', 'handled', 'sorted', 'replied', 'reply', 'closed', 'finished', 'complete', 'completed',
-  'lead', 'leads', 'request', 'requests', 'urgent', 'spam', 'ignore', 'genuine', 'not', 'important',
-  'mark', 'marked', 'item', 'one',
-]);
 
 const plainLine = (line: string): string =>
   line.replace(/^\s*\d+\.\s*/, '').replace(/_\([^)]*\)_\s*$/u, '').replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
@@ -257,12 +252,6 @@ function verbFrom(u: Understanding, text: string): ItemVerb {
   return { kind: 'show' };
 }
 
-/** The message minus action and label words, so only words naming the item are matched. */
-function descriptiveText(text: string, label: string | undefined): string {
-  const drop = new Set([...ACTION_WORDS, ...contentWords(label ?? '')]);
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !drop.has(w)).join(' ');
-}
-
 async function itemsByUnderstanding(turn: Turn, ref: DigestRef | null, u: Understanding): Promise<string> {
   if (!ref) return NO_DIGEST_REPLY;
   const verb = verbFrom(u, turn.text);
@@ -352,6 +341,7 @@ async function learnDeclined(turn: Turn, intent: IntentId | null): Promise<void>
   const words = turn.declined;
   if (!intent || !words || !turn.deps.intents) return;
   turn.declined = null;
+  if (FREE_TEXT.has(intent)) return;
   await turn.deps.intents.learn(intent, words);
 }
 
@@ -370,8 +360,13 @@ async function intentAction(turn: Turn, m: IntentMatch | null): Promise<string |
   const r = await toAction(m.intent, turn.text, { llm: deps.llm, now: turn.now, timezone: deps.getProfile().timezone });
   if (r === null) return null;
   if ('needs' in r) return m.decision === 'act' ? r.needs : null;
-  if (m.decision === 'check') {
-    return askIntentCheck(deps.db, turn.now, DESCRIBE.get(m.intent) ?? m.intent, r, { intent: m.intent, text: turn.text });
+  // Hours read without am/pm ("at 9 and 7") are shown for a yes rather than set silently.
+  const guessedTimes = m.intent === 'digest_times' && parseDigestTimes(turn.text).guessed;
+  if (m.decision === 'check' || guessedTimes) {
+    const describe = DESCRIBE.get(m.intent) ?? m.intent;
+    // Stashed actions (forget, mute, untrack, done on several) show their details in their own confirmation.
+    const params = r.t === 'items' && r.confirm ? null : paramSummary(r);
+    return askIntentCheck(deps.db, turn.now, params ? `${describe} (${params})` : describe, r, { intent: m.intent, text: turn.text });
   }
   // Destructive commands (forget, mute, untrack, end trial, done on several items) stash a confirmation here.
   const reply = await runAction(turn, r);

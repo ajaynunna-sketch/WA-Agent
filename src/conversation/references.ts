@@ -24,6 +24,19 @@ export function contentWords(text: string): Set<string> {
   return new Set(words.filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !STOPWORDS.has(w)));
 }
 
+/** Words that name an action or a label, not which item is meant ("I replied to Kumar" is about Kumar). */
+export const ACTION_WORDS: ReadonlySet<string> = new Set([
+  'done', 'handled', 'sorted', 'replied', 'reply', 'closed', 'finished', 'complete', 'completed',
+  'lead', 'leads', 'request', 'requests', 'urgent', 'spam', 'ignore', 'genuine', 'not', 'important',
+  'mark', 'marked', 'item', 'one',
+]);
+
+/** The message minus action and label words, so only words naming the item are matched. */
+export function descriptiveText(text: string, label: string | undefined): string {
+  const drop = new Set([...ACTION_WORDS, ...contentWords(label ?? '')]);
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !drop.has(w)).join(' ');
+}
+
 /** Entry line without number, markdown, emoji and the trailing "(age)". */
 function entryText(line: string): string {
   return line

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { LlmFormatError } from '../../src/llm/client.js';
-import { toAction, type ParamCtx } from '../../src/conversation/intent-params.js';
+import { ONE_AT_A_TIME, paramSummary, parseDigestTimes, toAction, type ParamCtx } from '../../src/conversation/intent-params.js';
 import { FakeLlm } from '../fakes.js';
 
 const NOW = 1_800_000_000_000;
@@ -151,5 +151,62 @@ describe('toAction: small LLM extraction', () => {
     expect(await toAction('mute', 'stop showing me the cricket group stuff', c)).toEqual({ needs: expect.stringContaining('Which chat should I mute?') });
     c.llm.failNext(new Error('connect ECONNREFUSED'));
     await expect(toAction('mute', 'stop showing me the cricket group stuff', c)).rejects.toThrow('ECONNREFUSED');
+  });
+});
+
+describe('review fixes', () => {
+  it('items: an incidental number in a description is not an item number', async () => {
+    expect(await toAction('items_done', 'sharma sent the 2 invoices, mark done', ctx())).toBeNull();
+    expect(await toAction('items_done', 'done, paid 500', ctx())).toBeNull();
+    expect(await toAction('items_done', 'priya order of 50 kg is done', ctx())).toBeNull();
+    expect(await toAction('items_done', '2 invoices pending done', ctx())).toBeNull();
+  });
+
+  it('items: item-reference forms still work', async () => {
+    const done = (numbers: number[]) => ({ t: 'items', numbers, verb: { kind: 'done' }, ...(numbers.length > 1 ? { confirm: true } : {}) });
+    expect(await toAction('items_done', 'done 2', ctx())).toEqual(done([2]));
+    expect(await toAction('items_done', '#2 is done', ctx())).toEqual(done([2]));
+    expect(await toAction('items_done', 'item 3 complete', ctx())).toEqual(done([3]));
+    expect(await toAction('items_done', 'no. 4 handled', ctx())).toEqual(done([4]));
+    expect(await toAction('items_done', 'the 2nd one is sorted', ctx())).toEqual(done([2]));
+    expect(await toAction('items_done', 'the second one is done', ctx())).toEqual(done([2]));
+    expect(await toAction('items_done', '1, 2 and 4 done', ctx())).toEqual(done([1, 2, 4]));
+    expect(await toAction('items_done', '1 um 3 um mudinjiduchu', ctx())).toEqual(done([1, 3]));
+    expect(await toAction('items_done', 'mark 2 as done pls', ctx())).toEqual(done([2]));
+  });
+
+  it('digest times read morning/evening words next to each number', () => {
+    expect(parseDigestTimes('digest at 7 in the morning')).toEqual({ times: ['07:00'], guessed: false });
+    expect(parseDigestTimes('morning digest at 7')).toEqual({ times: ['07:00'], guessed: false });
+    expect(parseDigestTimes('subah 7 baje digest')).toEqual({ times: ['07:00'], guessed: false });
+    expect(parseDigestTimes('send digest at 6 morning and 9 night')).toEqual({ times: ['06:00', '21:00'], guessed: false });
+    expect(parseDigestTimes('digest at 12 noon')).toEqual({ times: ['12:00'], guessed: false });
+    expect(parseDigestTimes('shaam 6 baje')).toEqual({ times: ['18:00'], guessed: false });
+    expect(parseDigestTimes('send digest at 9 and 7')).toEqual({ times: ['09:00', '19:00'], guessed: true });
+    expect(parseDigestTimes('digest at 9am and 7pm')).toEqual({ times: ['09:00', '19:00'], guessed: false });
+    expect(parseDigestTimes('digest at 20:15')).toEqual({ times: ['20:15'], guessed: false });
+  });
+
+  it('more than one number for a single-target intent asks for one at a time', async () => {
+    expect(ONE_AT_A_TIME).toBe('One at a time please — which one?');
+    expect(await toAction('forget_rule', 'forget rule 2 and 3', ctx())).toEqual({ needs: ONE_AT_A_TIME });
+    expect(await toAction('forget_example', 'remove examples 2 and 5', ctx())).toEqual({ needs: ONE_AT_A_TIME });
+    expect(await toAction('mute', 'mute groups 2 and 4', ctx())).toEqual({ needs: ONE_AT_A_TIME });
+    expect(await toAction('untrack_group', 'stop tracking 3 and 5', ctx())).toEqual({ needs: ONE_AT_A_TIME });
+  });
+
+  it('summarises the parameters of an action for a check question', () => {
+    expect(paramSummary({ t: 'command', cmd: { type: 'set_digest', times: ['09:00', '19:00'] } })).toBe('09:00 and 19:00');
+    expect(paramSummary({ t: 'command', cmd: { type: 'set_digest', maxLength: 'short' } })).toBe('short');
+    expect(paramSummary({ t: 'command', cmd: { type: 'track_group', index: 3, client: 'Sharma', purpose: 'SEO' } })).toBe('group 3 for Sharma, SEO');
+    expect(paramSummary({ t: 'command', cmd: { type: 'unmute', target: 'Cricket' } })).toBe('Cricket');
+    expect(paramSummary({ t: 'command', cmd: { type: 'tag', phone: '+91 98765 43210', name: 'Ravi', label: 'team' } })).toBe('Ravi, +91 98765 43210, team');
+    expect(paramSummary({ t: 'digest', sinceHours: 48 })).toBe('last 48 hours');
+    expect(paramSummary({ t: 'items', numbers: [2], verb: { kind: 'show' } })).toBe('item 2');
+    expect(paramSummary({ t: 'items', numbers: [1, 3], verb: { kind: 'label', label: 'lead' } })).toBe('items 1 and 3: lead');
+    expect(paramSummary({ t: 'calls', sinceHours: 48, label: 'in the last 2 days' })).toBe('in the last 2 days');
+    expect(paramSummary({ t: 'command', cmd: { type: 'pause' } })).toBeNull();
+    expect(paramSummary({ t: 'command', cmd: { type: 'forget_rule', id: 2 } })).toBeNull();
+    expect(paramSummary({ t: 'show_learned' })).toBeNull();
   });
 });

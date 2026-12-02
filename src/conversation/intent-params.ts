@@ -12,6 +12,7 @@ import type { IntentId } from './intent-bank.js';
 import { callWindow, namedWindow } from './calls.js';
 import { parseWindow, type ItemVerb } from './shortcuts.js';
 import type { OwnerAction } from './types.js';
+import { contentWords, descriptiveText } from './references.js';
 
 export interface ParamCtx { llm: LlmClient; now: number; timezone: string }
 /** An action, a plain question for a missing field, or null when the intent can't be acted on from the text. */
@@ -26,6 +27,7 @@ export const LENGTH_Q = 'Should digests be short, medium or long?';
 export const PHONE_Q = 'What\'s their phone number? For example: "Priya +91 98765 43210 is a client".';
 export const NAME_Q = 'What\'s their name? For example: "Priya +91 98765 43210 is a client".';
 export const LABEL_Q = 'What should I tag them as — client, lead, VIP, team or family?';
+export const ONE_AT_A_TIME = 'One at a time please — which one?';
 const targetQ = (verb: 'mute' | 'unmute'): string =>
   `Which chat should I ${verb}? Send its group number from "list my groups", a phone number or a name.`;
 
@@ -43,16 +45,20 @@ export function namedNumbers(text: string): Set<number> {
   return out;
 }
 
-/** The number after one of the given words ("rule 2", "rule no. 2", "#2"), else the message's only standalone number. */
-function numberAfter(text: string, words: string, extra?: RegExp): number | null {
+/**
+ * The number after one of the given words ("rule 2", "rule no. 2", "#2"), else the message's only standalone
+ * number; 'many' when the message names more than one (these commands take one target at a time).
+ */
+function numberAfter(text: string, words: string, extra?: RegExp): number | 'many' | null {
   const t = text.toLowerCase();
+  const standalone = [...namedNumbers(t)].filter((n) => n > 0);
+  if (standalone.length > 1) return 'many';
   const m = new RegExp(String.raw`(?:\b(?:${words})s?\s*(?:no\.?|num(?:ber)?)?\s*#?\s*|#)(\d{1,4})\b`).exec(t) ?? extra?.exec(t);
   if (m) return Number(m[1]) || null;
-  const all = [...namedNumbers(t)];
-  return all.length === 1 && all[0]! > 0 ? all[0]! : null;
+  return standalone.length === 1 ? standalone[0]! : null;
 }
 
-const groupNumber = (text: string): number | null => numberAfter(text, 'group|grp');
+const groupNumber = (text: string): number | 'many' | null => numberAfter(text, 'group|grp');
 
 /** A phone number as written ("+91 98765 43210"), when it has at least 7 digits. */
 function phoneIn(text: string): string | null {
@@ -62,23 +68,50 @@ function phoneIn(text: string): string | null {
   return null;
 }
 
-/** Times of day in a message; a bare hour from 1 to 7 is read as pm ("at 9 and 7" → 09:00, 19:00). */
-export function digestTimes(text: string): string[] {
+const AM_WORDS = /\b(?:morning|mornings|subah|subha|savere|savera|sakal|poddhuna|podduna|kaalai|kalai|am|a\.m\.?)\b/;
+const PM_WORDS = /\b(?:evening|evenings|night|nights|tonight|raat|rat|shaam|sham|sayantram|saayantram|malai|maalai|rathri|ratri|pm|p\.m\.?|afternoon)\b/;
+const NOON_WORDS = /\b(?:noon|midday|dopahar|dopehar|madhyaanam|madhiyam)\b/;
+
+/** am / pm / noon from words around one number ("7 in the morning", "subah 7", "9 night"), or null. */
+function qualifier(s: string): 'am' | 'pm' | 'noon' | null {
+  if (NOON_WORDS.test(s)) return 'noon';
+  if (AM_WORDS.test(s)) return 'am';
+  if (PM_WORDS.test(s)) return 'pm';
+  return null;
+}
+
+/**
+ * Times of day in a message. Words next to each number decide am/pm — after it first ("7 in the morning",
+ * "9 night"), then before it ("morning digest at 7", "subah 7 baje"). Only a bare hour from 1 to 7 is guessed
+ * as pm ("at 9 and 7" → 09:00, 19:00); `guessed` says so, so the caller shows the times before acting.
+ */
+export function parseDigestTimes(text: string): { times: string[]; guessed: boolean } {
   const t = text.toLowerCase();
-  const out: string[] = [];
   const TIME = /(?<![\d:.])(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?![\d%])/g;
-  for (const m of t.matchAll(TIME)) {
-    const rest = t.slice(m.index + m[0].length);
-    if (!m[3] && /^\s*(?:days?|hours?|hrs?|h\b|mins?|minutes?|weeks?|times?|digests?|x\b)/.test(rest)) continue;
-    const ap = m[3]?.replace(/\./g, '');
-    let raw = `${m[1]}${m[2] ? `:${m[2]}` : ''}${ap ? ` ${ap}` : ''}`;
+  const UNIT = /^\s*(?:days?|hours?|hrs?|h\b|mins?|minutes?|weeks?|times?|digests?|x\b)/;
+  const hits = [...t.matchAll(TIME)].filter((m) => m[3] || !UNIT.test(t.slice(m.index + m[0].length)));
+  const out: string[] = [];
+  let guessed = false;
+  hits.forEach((m, i) => {
     const h = Number(m[1]);
-    if (!ap && h >= 1 && h <= 7) raw = `${h + 12}:${m[2] ?? '00'}`;
+    const mm = m[2] ?? '00';
+    const after = t.slice(m.index + m[0].length, hits[i + 1]?.index ?? t.length);
+    const before = t.slice(i > 0 ? hits[i - 1]!.index + hits[i - 1]![0].length : 0, m.index);
+    const q = m[3] ? (m[3].startsWith('a') ? 'am' : 'pm') : qualifier(after) ?? qualifier(before);
+    let raw: string;
+    if (q === 'noon') raw = h === 12 ? `12:${mm}` : `${h}:${mm} pm`;
+    else if (q && h >= 1 && h <= 12) raw = `${h}:${mm} ${q}`;
+    else raw = !m[2] && h >= 1 && h <= 7 ? `${h + 12}:00` : `${h}:${mm}`;
+    // No am/pm word for an hour that could be either: show the reading before acting on it.
+    if (!q && h >= 1 && h <= 12) guessed = true;
     const n = normalizeTime(raw);
     if (n && !out.includes(n)) out.push(n);
-  }
-  return out.sort().slice(0, MAX_DIGEST_TIMES);
+  });
+  if (hits.length === 0 && NOON_WORDS.test(t)) out.push('12:00');
+  return { times: out.sort().slice(0, MAX_DIGEST_TIMES), guessed };
 }
+
+export const digestTimes = (text: string): string[] => parseDigestTimes(text).times;
 
 function digestLength(text: string): 'short' | 'medium' | 'long' | null {
   const t = text.toLowerCase();
@@ -153,7 +186,8 @@ async function extract<I extends ParamIntent>(intent: I, text: string, ctx: Para
 }
 
 async function trackGroup(text: string, ctx: ParamCtx): Promise<IntentResult> {
-  let index = groupNumber(text);
+  const g = groupNumber(text);
+  let index = g === 'many' ? null : g;
   let client = '';
   let purpose = '';
   const m = /\b(?:for|as)\s+(?:the\s+)?(?:client\s+)?(.+?)[\s.!]*$/i.exec(text.replace(/\s+/g, ' '));
@@ -173,7 +207,10 @@ async function trackGroup(text: string, ctx: ParamCtx): Promise<IntentResult> {
 }
 
 async function muteTarget(verb: 'mute' | 'unmute', text: string, ctx: ParamCtx): Promise<IntentResult> {
-  let target = phoneIn(text) ?? groupNumber(text)?.toString() ?? '';
+  const phone = phoneIn(text);
+  const group = phone ? null : groupNumber(text);
+  if (group === 'many') return { needs: ONE_AT_A_TIME };
+  let target = phone ?? group?.toString() ?? '';
   if (!target) target = (await extract(verb, text, ctx))?.target ?? '';
   if (!target) return { needs: targetQ(verb) };
   return { t: 'command', cmd: { type: verb, target } };
@@ -195,11 +232,87 @@ async function tag(text: string, ctx: ParamCtx): Promise<IntentResult> {
   return { t: 'command', cmd: { type: 'tag', phone, name, label } };
 }
 
+const NUM = String.raw`#?\d{1,3}(?:st|nd|rd|th)?`;
+const NUM_LIST = String.raw`${NUM}(?:(?:\s*,\s*|\s+and\s+|\s*&\s*|\s+(?:aur|um|mariyu|and)\s+|\s+)${NUM})*`;
+/** Forms that name digest items: a leading or trailing number (list), "#2", "item/no./number 2", "2nd", ordinal words. */
+const ITEM_REFS: RegExp[] = [
+  new RegExp(String.raw`^\s*(${NUM_LIST})(?![\p{L}\p{N}%.:]|\s*(?:days?|hours?|hrs?|weeks?|mins?|minutes?|am|pm|kg|rs|%)\b)`, 'gu'),
+  new RegExp(String.raw`(?<![\p{L}\p{N}.:,₹$])(${NUM_LIST})\s*[.!?]*\s*$`, 'gu'),
+  new RegExp(String.raw`\b(?:items?|nos?\.?|numbers?|num)\s*(${NUM_LIST})(?![\p{L}\p{N}])`, 'gu'),
+  // right after an item verb: "mark 2 as done", "done 2 and 3 pls", "show 4"
+  new RegExp(String.raw`\b(?:mark|done|close|show|open|finished|handled|sorted)\s+(${NUM_LIST})(?![\p{L}\p{N}%.:])`, 'gu'),
+  new RegExp(String.raw`#(\d{1,3})\b`, 'gu'),
+  new RegExp(String.raw`\b(\d{1,3})(?:st|nd|rd|th)\b`, 'gu'),
+  new RegExp(String.raw`\b(${Object.keys(ORDINAL_WORDS).join('|')})\b`, 'gu'),
+];
+/** Words that say what to do with an item (in any of the owner's languages), not which item. */
+const ITEM_FILLER = new Set([
+  'aipoyindi', 'aipoyayi', 'ayipoyindi', 'ayipoyayi', 'mudinjiduchu', 'mudinjathu', 'mudinjidichu', 'mudinjidhu', 'gaya', 'gaye',
+  'hogaya', 'hogaye', 'chupinchu', 'enti', 'kaattu', 'enna', 'dikhao', 'kya', 'hai', 'looks', 'seems', 'show', 'details',
+  'detail', 'open', 'all', 'are', 'pls', 'please', 'yaar', 'now', 'also', 'both', 'items', 'number', 'numbers', 'these',
+  'those', 'them', 'its', 'has', 'have', 'been', 'already', 'kar', 'karo', 'diya', 'cheyyi', 'okay', 'tick', 'off', 'close',
+  'bhi', 'aur', 'just', 'whats', 'see', 'tell', 'about', 'actually', 'really', 'definitely', 'mariyu', 'was', 'were',
+  'taken', 'care', 'dealt', 'nahi', 'isnt', 'label', 'flag', 'tag', 'treat', 'more', 'info', 'full', 'expand', 'poora',
+  'message', 'msg', 'kaam', 'hot',
+]);
+
+/**
+ * The digest item numbers a message names in item-reference form, or null when it names none or still
+ * describes something ("sharma sent the 2 invoices, mark done"): those go to description matching.
+ */
+export function itemNumbers(text: string, label?: string): number[] | null {
+  let t = text.toLowerCase().replace(/[‘’]/g, "'");
+  const found: { at: number; n: number }[] = [];
+  for (const re of ITEM_REFS) {
+    re.lastIndex = 0;
+    for (const m of t.matchAll(re)) {
+      const span = m[1]!;
+      const at = m.index + m[0].indexOf(span);
+      const nums = ORDINAL_WORDS[span] ? [ORDINAL_WORDS[span]!] : (span.match(/\d+/g) ?? []).map(Number);
+      nums.forEach((n, i) => found.push({ at: at + i, n }));
+      t = t.slice(0, at) + ' '.repeat(span.length) + t.slice(at + span.length);
+    }
+  }
+  const numbers = [...new Set(found.sort((x, y) => x.at - y.at).map((f) => f.n))].filter((n) => n > 0);
+  if (numbers.length === 0) return null;
+  const left = [...contentWords(descriptiveText(t, label))].filter((w) => !ITEM_FILLER.has(w) && !/\d/.test(w));
+  return left.length ? null : numbers;
+}
+
 function items(text: string, verb: ItemVerb): IntentResult {
-  const numbers = [...namedNumbers(text)].filter((n) => n > 0);
-  if (numbers.length === 0) return null; // a description ("the Priya one") is matched by the understand step
+  const numbers = itemNumbers(text, verb.kind === 'label' ? verb.label : undefined);
+  if (!numbers) return null; // a description ("the Priya one") is matched by the understand step
   const confirm = verb.kind === 'done' && numbers.length > 1;
   return confirm ? { t: 'items', numbers, verb, confirm } : { t: 'items', numbers, verb };
+}
+
+const andList = (xs: readonly (string | number)[]): string =>
+  xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+
+/**
+ * The parameters an action was read with, for "I think you want to … (09:00 and 19:00) — is that right?".
+ * Null when there is nothing to show, or the action shows its own details in a confirmation (forget, mute, untrack).
+ */
+export function paramSummary(a: OwnerAction): string | null {
+  switch (a.t) {
+    case 'digest': return a.sinceHours === undefined ? null : `last ${a.sinceHours} hours`;
+    case 'items': {
+      const which = `${a.numbers.length === 1 ? 'item' : 'items'} ${andList(a.numbers)}`;
+      return a.verb.kind === 'label' ? `${which}: ${a.verb.label}` : which;
+    }
+    case 'calls': return a.label;
+    case 'command': {
+      const c = a.cmd;
+      switch (c.type) {
+        case 'set_digest': return [c.times?.length ? andList(c.times) : null, c.maxLength ?? null].filter(Boolean).join(', ') || null;
+        case 'track_group': return `group ${c.index} for ${c.client}${c.purpose ? `, ${c.purpose}` : ''}`;
+        case 'unmute': return c.target;
+        case 'tag': return `${c.name}, ${c.phone}, ${c.label}`;
+        default: return null;
+      }
+    }
+    default: return null;
+  }
 }
 
 export async function toAction(intent: IntentId, text: string, ctx: ParamCtx): Promise<IntentResult> {
@@ -213,14 +326,17 @@ export async function toAction(intent: IntentId, text: string, ctx: ParamCtx): P
     case 'pause': case 'resume': case 'end_trial': return { t: 'command', cmd: { type: intent } };
     case 'forget_rule': {
       const id = numberAfter(text, 'rule');
+      if (id === 'many') return { needs: ONE_AT_A_TIME };
       return id === null ? { needs: RULE_NUMBER_Q } : { t: 'command', cmd: { type: 'forget_rule', id } };
     }
     case 'forget_example': {
       const id = numberAfter(text, 'example|eg|ex', /\be(\d{1,4})\b/);
+      if (id === 'many') return { needs: ONE_AT_A_TIME };
       return id === null ? { needs: EXAMPLE_NUMBER_Q } : { t: 'command', cmd: { type: 'forget_example', id } };
     }
     case 'untrack_group': {
       const index = groupNumber(text);
+      if (index === 'many') return { needs: ONE_AT_A_TIME };
       return index === null ? { needs: GROUP_NUMBER_Q } : { t: 'command', cmd: { type: 'untrack_group', index } };
     }
     case 'track_group': return trackGroup(text, ctx);

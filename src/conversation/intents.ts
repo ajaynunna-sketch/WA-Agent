@@ -24,6 +24,10 @@ export const LEARNED_CAP = INTENT_EXAMPLES_CAP;
 export const EMBED_BATCH = 64;
 /** After an embed failure, skip matching (null at once) for this long rather than retrying every message. */
 export const EMBED_RETRY_MS = 30_000;
+/** The owner's message is embedded within this long, or matching is skipped (a hung model falls through fast). */
+export const EMBED_QUERY_TIMEOUT_MS = 8_000;
+/** Longer texts are not learned as examples (a pasted message is not a phrasing of a command). */
+export const LEARN_MAX_CHARS = 200;
 
 export type IntentDecision = 'act' | 'check' | 'none';
 
@@ -49,6 +53,8 @@ export interface IntentMatcherDeps {
   /** Defaults to INTENT_BANK; tests inject small synthetic banks. */
   bank?: readonly IntentBankEntry[];
   now?: () => number;
+  /** Defaults to EMBED_QUERY_TIMEOUT_MS. */
+  queryTimeoutMs?: number;
 }
 
 interface Entry { intent: IntentId; vector: Float32Array }
@@ -79,10 +85,19 @@ export function decide(score: number, margin: number): IntentDecision {
   return 'none';
 }
 
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`embed timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
 export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
   const { db, llm, embedModel } = deps;
   const bank = deps.bank ?? INTENT_BANK;
   const now = deps.now ?? Date.now;
+  const queryTimeoutMs = deps.queryTimeoutMs ?? EMBED_QUERY_TIMEOUT_MS;
   const known = new Set<string>(bank.map((b) => b.id));
   // Memoised loads: concurrent first matches share one. A failed load is forgotten, so it is retried.
   let bankLoad: Promise<Entry[]> | null = null;
@@ -149,7 +164,7 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
       let query: Float32Array;
       try {
         all = await entries();
-        const [v] = await llm.embed([q], 'ask');
+        const [v] = await withTimeout(llm.embed([q], 'ask'), queryTimeoutMs);
         if (!v || v.length === 0) return null;
         query = normalised(v);
       } catch {
@@ -186,7 +201,7 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
 
     async learn(intent, text) {
       const t = text.trim();
-      if (!t || !(INTENT_IDS as readonly string[]).includes(intent)) return;
+      if (!t || t.length > LEARN_MAX_CHARS || !(INTENT_IDS as readonly string[]).includes(intent)) return;
       addIntentExample(db, intent, t, now());
       if (now() >= downUntil) {
         try {
