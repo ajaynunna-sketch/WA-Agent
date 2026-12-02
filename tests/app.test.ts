@@ -22,6 +22,11 @@ import { getChat, getMessage, insertItem, listItems, setChatTracking, setEmbedSt
 import type { WaEvent } from '../src/ingest/normalize.js';
 import { startAppWith, type AppHandle, type ConnectHooks, type WaConnection } from '../src/app.js';
 import { FakeLlm, FakeWa, makeMsg } from './fakes.js';
+import { INTENT_BANK } from '../src/conversation/intent-bank.js';
+
+const BANK_TEXTS = new Set(INTENT_BANK.flatMap((b) => b.examples.map((e) => e.replace(/\s+/g, ' ').trim().toLowerCase())));
+/** LLM calls other than the start-up warm-up of the intent phrase bank. */
+const work = (llm: FakeLlm) => llm.calls.filter((c) => !(c.kind === 'embed' && c.user.split('\n').every((t) => BANK_TEXTS.has(t))));
 
 const OWN = '910000000000@s.whatsapp.net';
 const OWN_LID = '123456789@lid';
@@ -76,7 +81,7 @@ describe('app', () => {
     s.self(s.wa.sent[0]!, { id: 'sent-1' });
     await app.idle();
     expect(s.wa.sent).toHaveLength(1);
-    expect(s.llm.calls).toHaveLength(0);
+    expect(work(s.llm)).toHaveLength(0);
 
     // persona onboarding (no persona.md): describe yourself, confirm, no groups to pick; the second via the LID-addressed self-chat
     expect(s.wa.sent[0]).toContain('Tell me about yourself');
@@ -150,6 +155,15 @@ describe('app', () => {
     expect(getMessage(s.db, req.id)).toBeDefined();
   });
 
+  it('builds the intent phrase bank at startup, before any message', async () => {
+    const s = setup({ profile: { onboarding: 'done' } });
+    app = await s.start();
+    await app.idle();
+    const embedded = s.llm.calls.filter((c) => c.kind === 'embed').flatMap((c) => c.user.split('\n'));
+    expect(embedded.length).toBe(BANK_TEXTS.size);
+    expect(work(s.llm)).toHaveLength(0);
+  });
+
   it('self-chat history is neither answered nor stored', async () => {
     const s = setup({ profile: { onboarding: 'done' } });
     app = await s.start();
@@ -157,7 +171,7 @@ describe('app', () => {
     s.self('old question', { isHistory: true, id: 'H2' }); // no source: treated as history
     await app.idle();
     expect(s.wa.sent).toHaveLength(0);
-    expect(s.llm.calls).toHaveLength(0);
+    expect(work(s.llm)).toHaveLength(0);
     expect(getMessage(s.db, 'H1')).toBeUndefined();
   });
 
@@ -180,7 +194,7 @@ describe('app', () => {
     s.self('🧪 Trial digest — …', { id: 'PRE1' }, 'live');
     await app.idle();
     expect(s.wa.sent).toHaveLength(0);
-    expect(s.llm.calls).toHaveLength(0);
+    expect(work(s.llm)).toHaveLength(0);
   });
 
   it('ignores offline self-chat messages older than an hour', async () => {
@@ -189,7 +203,7 @@ describe('app', () => {
     s.self('digest now', { isHistory: true, id: 'OLD1', ts: Date.now() - 2 * 3600_000 }, 'offline');
     await app.idle();
     expect(s.wa.sent).toHaveLength(0);
-    expect(s.llm.calls).toHaveLength(0);
+    expect(work(s.llm)).toHaveLength(0);
   });
 
   it('reads persona.md from the data dir on first start', async () => {

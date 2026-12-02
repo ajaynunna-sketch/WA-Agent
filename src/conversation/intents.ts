@@ -20,11 +20,15 @@ export const CHECK_MIN_SCORE = 0.7;
 export const TOP_K = 5;
 /** Learned examples kept (oldest dropped). */
 export const LEARNED_CAP = INTENT_EXAMPLES_CAP;
-/** Texts per embed call. */
-export const EMBED_BATCH = 64;
+/** Texts per embed call (the whole bank in a few calls, so a cold start finishes sooner). */
+export const EMBED_BATCH = 256;
 /** After an embed failure, skip matching (null at once) for this long rather than retrying every message. */
 export const EMBED_RETRY_MS = 30_000;
-/** The owner's message is embedded within this long, or matching is skipped (a hung model falls through fast). */
+/**
+ * The owner's message is embedded within this long, or matching is skipped (a hung model falls through fast).
+ * The bank must also be ready within this long: while it is still being built (first start after an update),
+ * messages fall through and the build carries on.
+ */
 export const EMBED_QUERY_TIMEOUT_MS = 8_000;
 /** Longer texts are not learned as examples (a pasted message is not a phrasing of a command). */
 export const LEARN_MAX_CHARS = 200;
@@ -42,6 +46,8 @@ export interface IntentMatch {
 
 export interface IntentMatcher {
   match(text: string): Promise<IntentMatch | null>;
+  /** Builds the bank's vectors now (at startup), so the first message does not wait for it. Never rejects. */
+  warm(): Promise<void>;
   /** Stores `text` as an example of `intent` (embedded now when possible; otherwise on next use). */
   learn(intent: IntentId, text: string): Promise<void>;
 }
@@ -85,10 +91,12 @@ export function decide(score: number, margin: number): IntentDecision {
   return 'none';
 }
 
+class TimedOut extends Error {}
+
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`embed timed out after ${ms} ms`)), ms);
+    timer = setTimeout(() => reject(new TimedOut(`timed out after ${ms} ms`)), ms);
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
@@ -161,9 +169,16 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
       const q = prep(text);
       if (!q || now() < downUntil) return null;
       let all: Entry[];
+      try {
+        all = await withTimeout(entries(), queryTimeoutMs);
+      } catch (e) {
+        // Still building the bank: this message falls through, the build carries on in the background.
+        if (e instanceof TimedOut) return null;
+        downUntil = now() + EMBED_RETRY_MS;
+        return null;
+      }
       let query: Float32Array;
       try {
-        all = await entries();
         const [v] = await withTimeout(llm.embed([q], 'ask'), queryTimeoutMs);
         if (!v || v.length === 0) return null;
         query = normalised(v);
@@ -197,6 +212,10 @@ export function createIntentMatcher(deps: IntentMatcherDeps): IntentMatcher {
       const score = best.max;
       const margin = runnerUp === -Infinity ? score : score - runnerUp;
       return { intent: winner, score, margin, decision: decide(score, margin) };
+    },
+
+    async warm() {
+      try { await entries(); } catch { /* model down: the next match retries */ }
     },
 
     async learn(intent, text) {

@@ -146,6 +146,8 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   });
   // Matches any wording of a command by meaning (local embeddings; bank vectors cached in the DB).
   const intents = createIntentMatcher({ db, llm, embedModel: cfg.embedModel, now });
+  // Build the phrase bank's vectors now (a minute or so after an update), not on the owner's first message.
+  track(intents.warm());
   const router = createRouter({
     db, wa: agentWa, interview, persona, getProfile,
     converse: (m) => handleOwnerMessage({

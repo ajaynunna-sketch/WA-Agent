@@ -583,6 +583,7 @@ function stubIntents(table: Record<string, [IntentId, 'act' | 'check']>): Intent
       return { intent: hit[0], score: hit[1] === 'act' ? 0.9 : 0.75, margin: 0.1, decision: hit[1] };
     },
     async learn(intent, text) { learned.push([intent, text]); },
+    async warm() {},
   };
 }
 const UNDERSTAND = 'You work out what a business owner means';

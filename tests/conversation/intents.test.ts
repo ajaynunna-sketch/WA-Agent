@@ -4,7 +4,7 @@ import { openDb } from '../../src/db/schema.js';
 import { addIntentExample, getIntentVectors, listIntentExamples, putIntentVectors } from '../../src/db/repo.js';
 import { INTENT_BANK, INTENT_IDS, MULTILINGUAL_EXAMPLES, type IntentId } from '../../src/conversation/intent-bank.js';
 import {
-  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher, dot, LEARN_MAX_CHARS,
+  ACT_MIN_SCORE, ACT_MIN_MARGIN, CHECK_MIN_SCORE, EMBED_BATCH, EMBED_RETRY_MS, LEARNED_CAP, TOP_K, createIntentMatcher, dot, LEARN_MAX_CHARS,
 } from '../../src/conversation/intents.js';
 import { FakeLlm, fakeEmbedding } from '../fakes.js';
 import type { LlmClient, Priority } from '../../src/types.js';
@@ -138,16 +138,17 @@ describe('createIntentMatcher', () => {
     expect(m?.decision).toBe('act');
   });
 
-  it('embeds the bank in batches of at most 64 texts, once per matcher', async () => {
+  it('embeds the bank in batches of at most 256 texts, once per matcher', async () => {
     const db = openDb(':memory:');
-    const big: Bank = [{ id: 'help', describe: 'help', examples: Array.from({ length: 130 }, (_, i) => `help phrase ${i}`) }];
+    const big: Bank = [{ id: 'help', describe: 'help', examples: Array.from({ length: 600 }, (_, i) => `help phrase ${i}`) }];
     const llm = new FakeLlm();
     const matcher = createIntentMatcher({ db, llm, embedModel: MODEL, bank: big });
     await matcher.match('help phrase 1');
     await matcher.match('help phrase 2');
     const sizes = llm.calls.filter((c) => c.kind === 'embed').map((c) => c.user.split('\n').length);
-    expect(Math.max(...sizes)).toBeLessThanOrEqual(64);
-    expect(sizes.reduce((a, b) => a + b, 0)).toBe(130 + 2);
+    expect(EMBED_BATCH).toBe(256);
+    expect(Math.max(...sizes)).toBe(256);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(600 + 2);
   });
 
   it('the k-NN vote picks the intent with the most near neighbours, weighted by similarity', async () => {
@@ -343,5 +344,55 @@ describe('matcher limits', () => {
     const t0 = Date.now();
     expect(await m.match('pause it')).toBeNull();
     expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});
+
+describe('bank warm-up', () => {
+  /** Bank embeds wait until released; query embeds (one text) answer at once. */
+  function slowBankLlm() {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const calls: string[][] = [];
+    const llm: LlmClient = {
+      async json<T>(): Promise<T> { throw new Error('no json'); },
+      async text(): Promise<string> { throw new Error('no text'); },
+      async embed(texts: string[]) {
+        calls.push(texts);
+        if (texts.length > 1) await gate;
+        return texts.map(fakeEmbedding);
+      },
+    };
+    return { llm, calls, release };
+  }
+  const bank2: Bank = [
+    { id: 'pause', describe: 'p', examples: ['pause the digests', 'hold digests'] },
+    { id: 'help', describe: 'h', examples: ['what can you do', 'show me the commands'] },
+  ];
+
+  it('a match before the bank is ready returns null quickly; the build carries on and a later match works', async () => {
+    const { llm, calls, release } = slowBankLlm();
+    const m = createIntentMatcher({ db: openDb(':memory:'), llm, embedModel: MODEL, bank: bank2, queryTimeoutMs: 30 });
+    const t0 = Date.now();
+    expect(await m.match('pause the digests')).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(calls).toHaveLength(1); // the bank build, started once
+    release();
+    // Not treated as a model failure: no back-off, the next message matches.
+    expect(await m.match('pause the digests')).toMatchObject({ intent: 'pause', decision: 'act' });
+    expect(calls.filter((c) => c.length > 1)).toHaveLength(1);
+  });
+
+  it('warm() builds the bank without a message, and swallows failures', async () => {
+    const llm = new FakeLlm();
+    const m = createIntentMatcher({ db: openDb(':memory:'), llm, embedModel: MODEL, bank: bank2 });
+    await m.warm();
+    expect(llm.calls.filter((c) => c.kind === 'embed').flatMap((c) => c.user.split('\n'))).toContain('hold digests');
+    const before = llm.calls.length;
+    await m.match('pause the digests');
+    expect(llm.calls.length - before).toBe(1); // only the query
+
+    const down = new FakeLlm();
+    down.failNext(new Error('model down'));
+    await expect(createIntentMatcher({ db: openDb(':memory:'), llm: down, embedModel: MODEL, bank: bank2 }).warm()).resolves.toBeUndefined();
   });
 });
