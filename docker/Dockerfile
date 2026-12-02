@@ -23,6 +23,8 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# Test phrasings for `node dist/eval-intents.js` (the "Check how well it understands you" step).
+COPY tests/fixtures/intent-phrases.json ./tests/fixtures/intent-phrases.json
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data

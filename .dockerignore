@@ -4,7 +4,10 @@ dist-proxy
 .git
 .superpowers
 docs
-tests
+# Tests stay out of the image, except the phrasings the intent check (dist/eval-intents.js) reads.
+# Listed by pattern rather than "tests" + "!exception", so no builder has to re-include a file.
+tests/**/*.ts
+tests/fixtures/baileys
 deployments
 *.db
 auth

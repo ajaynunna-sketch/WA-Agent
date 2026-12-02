@@ -6,7 +6,8 @@
     "build:proxy": "tsc -p tsconfig.proxy.json",
     "proxy": "tsx llm-proxy/src/main.ts",
     "test": "vitest run",
-    "dev": "tsx src/main.ts"
+    "dev": "tsx src/main.ts",
+    "eval:intents": "tsx scripts/eval-intents.ts"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.0.0-rc14",

@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "llm-proxy", "tests", "vitest.config.ts"]
+  "include": ["src", "llm-proxy", "tests", "scripts", "vitest.config.ts"]
 }

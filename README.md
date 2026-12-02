@@ -295,6 +295,65 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 - `help` shows what you can say.
 - `thanks`, `ok` or 👍 needs no answer, so it sends none.
 
+## Check how well it understands you
+
+The assistant understands your messages by their meaning, not only by exact words. This check shows how well that works on your Mac, with your own AI model. It sends about 280 test messages (casual English with typos, Hinglish, Telugu and Tamil typed in English letters, and a few in Telugu, Tamil and Hindi script) and counts how many it understood. It does not touch your chats or send anything on WhatsApp. It takes a few minutes.
+
+1. Make sure the assistant is running (Docker Desktop shows `llm-proxy` and your assistant as running) and Ollama is open.
+
+2. Open Terminal and go to the folder:
+
+```bash
+cd ~/WA-Agent
+```
+
+3. Rebuild your assistant, so it has the check (use your own name instead of `owner`):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml build agent-owner
+```
+
+4. Run the check:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml run --rm agent-owner node dist/eval-intents.js
+```
+
+5. To keep the full results in a file, add `--json /data/intent-eval-results.json`. The file appears in `deployments/owner/`:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml run --rm agent-owner node dist/eval-intents.js --json /data/intent-eval-results.json
+```
+
+**How to read the report**
+
+- **Overall** is the share of test messages it understood. Above 85% is good. Under 70% means it will often ask "is that right?" or take the slower route.
+- **Instant shortcut** is handled at once by fixed phrases. **Acted** means it was sure and acted. **Asked to check** means it would ask "I think you want to … — is that right?". **Fell through** means it would hand the message to the slower AI step, which still often gets it right, just more slowly.
+- **Acted on the wrong thing** should be 0 or close to it. This is the number that matters most.
+- **Command-like questions** are questions that look like commands ("who called the meeting?"). They should be answered as questions, not acted on.
+- **By language** shows each language. `te`, `ta` and `hi` are typed in English letters. "(native script)" means Telugu, Tamil or Hindi letters.
+- **Worst misses** lists the messages it got most wrong: what was meant, what it picked, how sure it was (score, 0 to 1) and how far ahead of the next choice it was (margin).
+
+**If Telugu, Tamil or native-script scores are low**
+
+The default model that reads meaning (`nomic-embed-text`) mostly knows English. A multilingual model, `bge-m3`, understands Telugu, Tamil and Hindi much better. You can try it in this check without changing anything else:
+
+```bash
+ollama pull bge-m3
+```
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose.override.yml run --rm -e EMBED_MODEL=bge-m3 agent-owner node dist/eval-intents.js
+```
+
+If it scores clearly better, tell us. We will make it a separate setting for understanding your messages. Do not put `EMBED_MODEL=bge-m3` in your `.env` file yourself: the same setting is used for searching your stored chats, and those were stored with the old model.
+
+For developers, with Node and Ollama on the Mac (no Docker needed; it talks to Ollama directly):
+
+```bash
+LLM_PROXY_URL=http://localhost:11434 npm run eval:intents
+```
+
 ## If it stops
 
 The assistant watches itself:
