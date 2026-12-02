@@ -162,3 +162,24 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ CLASSIFY_BACKFILL_DAYS: '0' })).toThrow(/CLASSIFY_BACKFILL_DAYS/);
   });
 });
+
+import { describe as d2, it as it2, expect as ex2 } from 'vitest';
+d2('heartbeat config and message count', () => {
+  it2('HEARTBEAT_TIME defaults to 08:00, accepts off, rejects garbage', async () => {
+    const { loadConfig } = await import('../../src/config.js');
+    ex2(loadConfig({}).heartbeatTime).toBe('08:00');
+    ex2(loadConfig({ HEARTBEAT_TIME: 'off' }).heartbeatTime).toBe('off');
+    ex2(loadConfig({ HEARTBEAT_TIME: '7:05' }).heartbeatTime).toBe('07:05');
+    ex2(() => loadConfig({ HEARTBEAT_TIME: 'soon' })).toThrow(/HEARTBEAT_TIME/);
+  });
+  it2('countMessagesSince counts only incoming messages after the time', async () => {
+    const { openDb } = await import('../../src/db/schema.js');
+    const { upsertMessage, countMessagesSince } = await import('../../src/db/repo.js');
+    const { makeMsg } = await import('../fakes.js');
+    const db = openDb(':memory:');
+    upsertMessage(db, makeMsg({ id: 'a', ts: 100 }));
+    upsertMessage(db, makeMsg({ id: 'b', ts: 200 }));
+    upsertMessage(db, makeMsg({ id: 'c', ts: 300, fromMe: true }));
+    ex2(countMessagesSince(db, 150)).toBe(1);
+  });
+});

@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const jobs: { expr: string; stopped: boolean }[] = [];
+const jobs: { expr: string; stopped: boolean; opts?: { timezone?: string } }[] = [];
 vi.mock('node-cron', () => ({
   default: {
-    schedule: (expr: string) => {
-      const j = { expr, stopped: false };
+    schedule: (expr: string, _fn: unknown, opts?: { timezone?: string }) => {
+      const j = { expr, stopped: false, opts };
       jobs.push(j);
       return { stop: () => { j.stopped = true; }, destroy: () => { j.stopped = true; } };
     },
@@ -33,10 +33,10 @@ class FakeConn extends FakeWa implements WaConnection {
   async close(): Promise<void> { this.closed = true; }
 }
 
-function setup(opts: { profile?: Record<string, unknown>; now?: () => number; watchProfile?: boolean } = {}) {
+function setup(opts: { profile?: Record<string, unknown>; now?: () => number; watchProfile?: boolean; heartbeat?: string } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'app-'));
   if (opts.profile) saveProfile(join(dataDir, 'profile.yaml'), ProfileSchema.parse(opts.profile));
-  const cfg = loadConfig({ DATA_DIR: dataDir });
+  const cfg = loadConfig({ DATA_DIR: dataDir, HEARTBEAT_TIME: opts.heartbeat ?? 'off' });
   const db = openDb(':memory:');
   const llm = new FakeLlm();
   const wa = new FakeConn();
@@ -53,6 +53,7 @@ function setup(opts: { profile?: Record<string, unknown>; now?: () => number; wa
     emit: (e: WaEvent) => emit(e),
     historySet: () => hooks.onHistorySet(),
     beforeSend: (id: string) => hooks.onBeforeSend(id),
+    decrypt: (fromMe: boolean) => hooks.onDecryptFailure?.(fromMe),
     self: (text: string, extra: Record<string, unknown> = {}, source?: 'live' | 'offline' | 'history') =>
       emit({ kind: 'message', source, msg: makeMsg({ chatId: OWN, senderJid: OWN, fromMe: true, text, ts: Date.now(), ...extra }) }),
   };
@@ -319,5 +320,30 @@ describe('app', () => {
     await app.stop();
     app = null;
     expect(s.wa.closed).toBe(true);
+  });
+});
+
+describe('app health', () => {
+  it('repeated decrypt failures from the owner\'s phone: reconnect first, then a re-link notice to self', async () => {
+    let clock = 1_800_000_000_000;
+    const s = setup({ profile: { onboarding: 'done' }, now: () => clock });
+    const reconnect = vi.fn();
+    (s.wa as unknown as { reconnect: (r: string) => void }).reconnect = reconnect;
+    app = await s.start();
+    for (let i = 0; i < 3; i++) s.decrypt(true);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    clock += 3 * 60_000;
+    for (let i = 0; i < 3; i++) s.decrypt(true);
+    await app.idle();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(s.sendSpy.mock.calls.some(([t]) => String(t).includes('re-link me'))).toBe(true);
+  });
+
+  it('schedules the daily heartbeat at HEARTBEAT_TIME in the owner\'s timezone', async () => {
+    const s = setup({ profile: { onboarding: 'done', timezone: 'Asia/Kolkata' }, heartbeat: '08:00' });
+    app = await s.start();
+    const hb = jobs.find((j) => j.expr === '0 8 * * *');
+    expect(hb).toBeDefined();
+    expect(hb!.opts?.timezone).toBe('Asia/Kolkata');
   });
 });

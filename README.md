@@ -297,6 +297,11 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 
 ## If it stops
 
+The assistant watches itself:
+- Every 5 minutes it checks that WhatsApp still answers (no message is sent). If not, it reconnects on its own.
+- If it keeps failing to read your own messages (the encrypted link with your phone is out of step), it first reconnects. If that doesn't help, it sends you "⚠️ I can't read your messages right now … please re-link me" with the steps below (exit code 2).
+- Every morning at 08:00 it sends "✅ All good — connected to WhatsApp. N messages in the last 24 hours. Last digest: …". **If that message doesn't arrive, something is wrong** — check below. To change the time, add `HEARTBEAT_TIME=07:30` to `deployments/<your name>/.env`; `HEARTBEAT_TIME=off` turns it off. Restart the assistant after changing it.
+
 Check what happened:
 
 ```bash

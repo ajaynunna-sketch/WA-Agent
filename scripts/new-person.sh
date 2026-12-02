@@ -53,6 +53,8 @@ TZ=$tz
 # LLM_MODEL_SMALL=qwen2.5:3b-instruct-q4_K_M
 # LLM_MODEL_UNDERSTAND=qwen2.5:3b-instruct-q4_K_M
 # EMBED_MODEL=nomic-embed-text
+# Daily "all good" message (HH:mm, or off):
+# HEARTBEAT_TIME=08:00
 ENVEOF
 
 # The container runs as uid 1000 (user "node"). On Linux the folder must be writable by it.

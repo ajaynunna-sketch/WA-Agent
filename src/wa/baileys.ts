@@ -18,7 +18,13 @@ import { GroupNames, handleHistorySet, handleUpsert, ownIdsFrom, type OwnIds } f
  */
 
 export interface SelfPort extends WaPort { ownLid: string | null }
-export type WaConnectionHandle = SelfPort & { close(): Promise<void> };
+export type WaConnectionHandle = SelfPort & {
+  close(): Promise<void>;
+  /** Asks WhatsApp a tiny question (no message is sent); true when it answered. */
+  probe(): Promise<boolean>;
+  /** Drops the current connection; the normal close handling reconnects. */
+  reconnect(reason: string): void;
+};
 
 type SockLike = Pick<WASocket, 'user' | 'sendMessage' | 'groupFetchAllParticipating'>;
 
@@ -191,6 +197,8 @@ export interface BaileysOptions {
    * Defaults to logging fatal and exiting with that code.
    */
   onFatal?: (exitCode: number, message: string) => void;
+  /** A message couldn't be decrypted; `fromMe` = sent from the owner's own phone. */
+  onDecryptFailure?: (fromMe: boolean) => void;
 }
 
 /** Connects (showing a QR code if needed) and resolves once the first connection is open. */
@@ -199,7 +207,7 @@ export async function createBaileysWa(
 ): Promise<WaConnectionHandle> {
   const log = opts.logger.child({ module: 'wa' });
   // Typed (no cast) so a change to Baileys' ILogger breaks the build instead of failing at runtime.
-  const baileysLogger: NonNullable<UserFacingSocketConfig['logger']> = retryAwareLogger(opts.logger.child({ module: 'baileys' }));
+  const baileysLogger: NonNullable<UserFacingSocketConfig['logger']> = retryAwareLogger(opts.logger.child({ module: 'baileys' }), { onDecryptFailure: opts.onDecryptFailure });
   const { state, saveCreds } = await useMultiFileAuthState(join(cfg.dataDir, 'auth'));
   const names = new GroupNames();
   const sentIds = new Set<string>();
@@ -307,6 +315,22 @@ export async function createBaileysWa(
   const ownIds = await opened;
   const port = selfPort(() => sock, ownIds, sentIds, { beforeSend: opts.onBeforeSend, cache: sentCache });
   return Object.assign(port, {
+    async probe(): Promise<boolean> {
+      const s = sock;
+      if (!s?.user?.id) return false;
+      try {
+        await s.onWhatsApp(jidNormalizedUser(s.user.id));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    reconnect(reason: string): void {
+      const s = sock;
+      if (closed || !s) return;
+      log.warn({ reason }, 'dropping the WhatsApp connection to reconnect');
+      void s.end(new Error(reason));
+    },
     async close(): Promise<void> {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);

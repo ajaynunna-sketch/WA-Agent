@@ -393,6 +393,11 @@ export function messagesBetween(
   return rows.map(toMessage);
 }
 
+/** Incoming messages received at or after `since` (for the daily heartbeat). */
+export function countMessagesSince(db: Db, since: number): number {
+  return (db.prepare('SELECT COUNT(*) AS n FROM messages WHERE from_me = 0 AND ts >= ?').get(since) as { n: number }).n;
+}
+
 /** Missed-call records (media_type 'call') in a time range, oldest first. */
 export function listCalls(db: Db, start: number, end: number, limit = 200): NormalizedMessage[] {
   const rows = db

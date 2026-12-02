@@ -11,6 +11,8 @@ export interface Config {
   groupBatchMs: number;
   /** Each LLM HTTP request (including time queued in the proxy) is aborted after this long. */
   llmTimeoutMs: number;
+  /** Daily "all good" message time (HH:mm, owner's timezone) or 'off'. */
+  heartbeatTime: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -33,5 +35,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backfillDays: num('CLASSIFY_BACKFILL_DAYS', 14),
     groupBatchMs: num('GROUP_BATCH_MS', 120000),
     llmTimeoutMs: num('LLM_TIMEOUT_MS', 600_000),
+    heartbeatTime: heartbeat(env.HEARTBEAT_TIME),
   };
+}
+
+function heartbeat(v: string | undefined): string {
+  const t = (v ?? '').trim().toLowerCase();
+  if (!t) return '08:00';
+  if (t === 'off') return 'off';
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t);
+  if (m && Number(m[1]) < 24 && Number(m[2]) < 60) return `${m[1]!.padStart(2, '0')}:${m[2]}`;
+  throw new Error(`HEARTBEAT_TIME must be HH:mm or "off", got "${v}"`);
 }

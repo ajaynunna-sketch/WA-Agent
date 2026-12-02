@@ -19,6 +19,9 @@ import { createRouter } from './wa/router.js';
 import { isSelfChat, ownIdsFrom } from './wa/events.js';
 import { lastDigest, reconcileTrackedChats, recordSentByAgent } from './db/repo.js';
 import { createBaileysWa } from './wa/baileys.js';
+import cron from 'node-cron';
+import { createHealthMonitor, sendHeartbeat, type HealthMonitor } from './health/monitor.js';
+import { countMessagesSince } from './db/repo.js';
 
 export const RETRY_INTERVAL_MS = 5 * 60_000;
 export const EXPIRE_INTERVAL_MS = 60 * 60_000;
@@ -26,11 +29,17 @@ export const CATCH_UP_QUIET_MS = 10 * 60_000;
 /** Offline-queue self-chat messages older than this are not answered after a reconnect. */
 export const OFFLINE_SELF_MAX_AGE_MS = 60 * 60_000;
 const PROFILE_DEBOUNCE_MS = 500;
+/** How often to check that WhatsApp still answers. */
+const HEALTH_INTERVAL_MS = 5 * 60_000;
 
 /** A connected WhatsApp port. Its only send is `sendToSelf`. */
 export interface WaConnection extends WaPort {
   ownLid?: string | null;
   close(): Promise<void>;
+  /** Health check: true when WhatsApp answered a tiny query (no message sent). */
+  probe?(): Promise<boolean>;
+  /** Drop the connection so it reconnects. */
+  reconnect?(reason: string): void;
 }
 
 export interface AppDeps {
@@ -51,6 +60,7 @@ export interface AppDeps {
 export interface ConnectHooks {
   onHistorySet(): void;
   onBeforeSend(id: string): void;
+  onDecryptFailure?(fromMe: boolean): void;
 }
 
 export interface AppHandle {
@@ -87,8 +97,10 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   let conn: WaConnection | null = null;
   const early: WaEvent[] = [];
   let dispatch: (e: WaEvent) => void = (e) => { early.push(e); };
+  let health: HealthMonitor | null = null;
   conn = await deps.connectWa((e) => dispatch(e), {
     onHistorySet: () => { lastHistoryAt = now(); },
+    onDecryptFailure: (fromMe) => health?.decryptFailure(fromMe),
     // Recorded before the send so the echo can never beat it.
     onBeforeSend: (id) => recordSentByAgent(db, id),
   });
@@ -173,6 +185,36 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
 
   track(router.start());
 
+  // ---- health: connection checks, "can't read your messages" repair/notice, daily heartbeat ----
+  const notifySelf = async (text: string): Promise<void> => { await agentWa.sendToSelf(text); };
+  health = createHealthMonitor({
+    now,
+    probe: () => (wa.probe ? wa.probe() : Promise.resolve(true)),
+    reconnect: (reason) => wa.reconnect?.(reason),
+    notify: notifySelf,
+    log: log.child({ module: 'health' }),
+  });
+  const monitor = health;
+  let checking = false;
+  const healthTimer = setInterval(() => {
+    if (checking) return;
+    checking = true;
+    track(monitor.check().finally(() => { checking = false; }));
+  }, HEALTH_INTERVAL_MS);
+  const heartbeatJob = cfg.heartbeatTime === 'off' ? null : (() => {
+    const [h, m] = cfg.heartbeatTime.split(':').map(Number);
+    return cron.schedule(`${m} ${h} * * *`, () => {
+      track(sendHeartbeat({
+        probe: () => (wa.probe ? wa.probe() : Promise.resolve(true)),
+        notify: notifySelf,
+        messages24h: () => countMessagesSince(db, now() - 24 * 3_600_000),
+        lastDigestAt: () => lastDigest(db)?.sentAt ?? null,
+        timezone: getProfile().timezone,
+        skip: () => getProfile().onboarding === 'pending',
+      }));
+    }, { timezone: getProfile().timezone });
+  })();
+
   // ---- periodic work ----
   let retrying = false;
   const retryTimer = setInterval(() => {
@@ -235,6 +277,9 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
       stopped = true;
       clearInterval(retryTimer);
       clearInterval(expireTimer);
+      clearInterval(healthTimer);
+      heartbeatJob?.stop();
+      heartbeatJob?.destroy?.();
       if (reloadTimer) clearTimeout(reloadTimer);
       watcher?.close();
       scheduler.stop();
@@ -254,7 +299,7 @@ export async function startApp(cfg: Config): Promise<void> {
   const app = await startAppWith({
     cfg, db, llm, logger,
     connectWa: (onEvent, hooks) => createBaileysWa(cfg, onEvent, {
-      logger, onHistorySet: hooks.onHistorySet, onBeforeSend: hooks.onBeforeSend,
+      logger, onHistorySet: hooks.onHistorySet, onBeforeSend: hooks.onBeforeSend, onDecryptFailure: hooks.onDecryptFailure,
     }),
   });
   logger.info('whatsapp agent running');
