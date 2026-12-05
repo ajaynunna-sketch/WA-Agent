@@ -2,6 +2,8 @@
 
 A private assistant that reads your business WhatsApp chats and tells you what needs your attention. It runs on a computer you control. It talks to you only in your own "Message yourself" chat.
 
+Setting this up for someone else? Follow the [onboarding guide](docs/ONBOARDING.md).
+
 ## What it does
 
 - Watches the client groups and chats you choose (up to 15 groups).
@@ -216,7 +218,7 @@ Then start `agent-priya` and scan the QR code with that person's phone, as in th
 
 ## Setting up someone new with a persona
 
-You can tell the assistant who a person is before it starts. Do this for a friend or family member you set up. It saves them a lot of typing.
+You can tell the assistant who a person is before it starts. Do this for a friend or family member you set up. It saves them a lot of typing. The full step-by-step guide, with the questions to ask them, is [docs/ONBOARDING.md](docs/ONBOARDING.md).
 
 1. Add the person (this makes their folder and a `persona.md` file in it):
 

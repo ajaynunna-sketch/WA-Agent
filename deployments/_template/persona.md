@@ -9,6 +9,9 @@
 
   Everything inside these comment markers, and any line starting with "#", is ignored.
 
+  A step-by-step guide with the questions to ask the person: docs/ONBOARDING.md (from the project
+  folder; the questionnaire is section 2).
+
   Worth covering:
   - What they do: business, role, what a normal day on WhatsApp looks like.
   - Clients and team: names, and phone numbers with country code if you have them.
