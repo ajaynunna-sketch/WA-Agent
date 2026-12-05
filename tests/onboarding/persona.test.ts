@@ -84,7 +84,7 @@ describe('persona onboarding', () => {
     expect(msg).toMatch(/Clients: .*Gupta Sweets(,|$|\n)/m);
     expect(msg).not.toContain('number missing');
     expect(msg).not.toContain('send the numbers');
-    expect(msg).toContain("I'll match these to your contacts in a moment");
+    expect(msg).toContain("I'll match them to your contacts in a moment");
     expect(msg).toMatch(/Sharma Traders \(\+919000000001\)/);
     expect(msg).toMatch(/Team: Ravi\n/);
     expect(msg.trim().endsWith("Tell me anything to change, or say 'looks good'.")).toBe(true);

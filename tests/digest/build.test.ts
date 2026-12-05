@@ -35,6 +35,35 @@ function msg(db: ReturnType<typeof openDb>, p: Partial<NormalizedMessage>) {
 }
 const period = { start: NOW - DAY, end: NOW };
 
+describe('buildDigest LID-only people', () => {
+  const ravi = { name: 'Ravi', phone: '', label: 'team', lid: '55@lid', role: 'designer' };
+  it('names a LID-only sender with role in a tracked group', async () => {
+    const { db, llm, profile } = setup({ people: [ravi] });
+    msg(db, { chatId: G, chatType: 'group', chatName: 'Sharma SEO', senderJid: '55@lid', senderName: 'x', text: 'random chatter', ts: NOW - H });
+    llm.queueText('digest');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.user).toContain('"sender":"Ravi (designer)"');
+  });
+  it('labels a LID-keyed one-to-one chat with the name and role', async () => {
+    const { db, llm, profile } = setup({ people: [ravi] });
+    upsertChat(db, { id: '55@lid', type: 'individual', name: null });
+    msg(db, { chatId: '55@lid', senderJid: '55@lid', text: 'random chatter', ts: NOW - H });
+    llm.queueText('digest');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.user).toContain('"chat":"Ravi (designer)"');
+  });
+  it('leaves out the DM of a LID-only muted person', async () => {
+    const { db, llm, profile } = setup({ people: [{ name: 'Ravi', phone: '', label: 'muted', lid: '55@lid' }] });
+    upsertChat(db, { id: '55@lid', type: 'individual', name: null });
+    msg(db, { chatId: '55@lid', senderJid: '55@lid', text: 'secret chatter', ts: NOW - H });
+    msg(db, { chatId: OTHER, senderJid: OTHER, text: 'random chatter', ts: NOW - H });
+    llm.queueText('digest');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.user).not.toContain('secret chatter');
+    expect(llm.calls[0]!.user).toContain('random chatter');
+  });
+});
+
 describe('buildDigest roles', () => {
   it('labels a tagged sender with their role', async () => {
     const { db, llm, profile } = setup({ people: [{ name: 'Ravi', phone: '+91 90000 00001', label: 'team', role: 'designer' }] });

@@ -17,6 +17,14 @@ function setup() {
   return { db, llm, profile };
 }
 
+describe('isTeam by LID', () => {
+  it('treats a LID-only team member as team', () => {
+    const profile = ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '', label: 'team', lid: '55@lid' }] });
+    expect(isTeam(profile, '55@lid')).toBe(true);
+    expect(isTeam(profile, '66@lid')).toBe(false);
+  });
+});
+
 describe('classifyBatch', () => {
   it('request in tracked group creates open item', async () => {
     const { db, llm, profile } = setup();

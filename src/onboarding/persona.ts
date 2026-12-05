@@ -241,7 +241,7 @@ export function personaSummary(p: Profile): string {
   ];
   const asks: string[] = [];
   if (missing.length) asks.push(`I'm still missing ${joinAnd(missing)} — tell me if you'd like to add them.`);
-  if (noNumber.length) asks.push(`${joinAnd(noNumber)}: I'll match these to your contacts in a moment.`);
+  if (noNumber.length) asks.push(`${joinAnd(noNumber)}: I'll match them to your contacts in a moment.`);
   return [lines.join('\n'), ...asks, SUMMARY_END].join('\n\n');
 }
 

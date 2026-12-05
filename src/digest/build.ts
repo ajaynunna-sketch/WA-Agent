@@ -62,7 +62,7 @@ export async function buildDigest(
   };
   // Chats keyed by LID are labelled / muted / linked through their stored phone JID.
   const phoneOf = (id: string): string | null => chatPhoneJid(chatOf(id), id);
-  const labelOf = (id: string) => { const pj = phoneOf(id); return pj ? labelFor(profile, pj) : null; };
+  const labelOf = (id: string) => { const pj = phoneOf(id); return labelFor(profile, pj ?? id); };
   const isMuted = (id: string): boolean => {
     const pj = phoneOf(id);
     return profile.muted.includes(id) || (!!pj && profile.muted.includes(pj)) || labelOf(id)?.label === 'muted';

@@ -358,7 +358,7 @@ Or say `skip`. The list is also the last step of first-time setup, after the gro
 
 ## Check how well it understands you
 
-The assistant understands your messages by their meaning, not only by exact words. This check shows how well that works on your Mac, with your own AI model. It sends about 300 test messages (casual English with typos, Hinglish, Telugu and Tamil typed in English letters, and a few in Telugu, Tamil and Hindi script) and counts how many it understood. It does not touch your chats or send anything on WhatsApp. It takes a few minutes.
+The assistant understands your messages by their meaning, not only by exact words. This check shows how well that works on your Mac, with your own AI model. It sends about 330 test messages (casual English with typos, Hinglish, Telugu and Tamil typed in English letters, and a few in Telugu, Tamil and Hindi script) and counts how many it understood. It does not touch your chats or send anything on WhatsApp. It takes a few minutes.
 
 1. Make sure the assistant is running (Docker Desktop shows `llm-proxy` and your assistant as running) and Ollama is open.
 
