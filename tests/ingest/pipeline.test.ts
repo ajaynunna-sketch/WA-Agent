@@ -4,7 +4,7 @@ import { ProfileSchema } from '../../src/profile/profile.js';
 import { loadConfig } from '../../src/config.js';
 import { createPipeline } from '../../src/ingest/pipeline.js';
 import { GroupBatcher } from '../../src/ingest/batcher.js';
-import { getChat, getMessage, listItems, setChatTracking } from '../../src/db/repo.js';
+import { getChat, getMessage, listContactRows, listItems, setChatTracking } from '../../src/db/repo.js';
 import { LlmFormatError } from '../../src/llm/client.js';
 import { FakeLlm, makeMsg } from '../fakes.js';
 import { normalize, type WaEvent } from '../../src/ingest/normalize.js';
@@ -28,6 +28,21 @@ function setup(profileIn: Record<string, unknown> = {}) {
   return { db, llm, p, classifyCalls };
 }
 const fresh = (o: Partial<NormalizedMessage> = {}) => makeMsg({ ts: NOW - 1000, ...o });
+
+describe('pipeline contacts', () => {
+  it('stores contacts events', async () => {
+    const { db, p } = setup();
+    await p.handle({ kind: 'contacts', contacts: [{ id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: null, savedName: 'Ravi Kumar', pushName: null }] });
+    expect(listContactRows(db)).toMatchObject([{ id: '911@s.whatsapp.net', savedName: 'Ravi Kumar', updatedAt: NOW }]);
+  });
+  it('stores the push name of a non-fromMe sender, not of fromMe', async () => {
+    const { db, p, llm } = setup();
+    llm.queueJson({ results: [] });
+    await p.handle(ev(fresh({ id: 'pn1', chatId: '914@s.whatsapp.net', senderJid: '914@s.whatsapp.net', senderName: 'Priya' })));
+    await p.handle(ev(fresh({ id: 'pn2', chatId: '915@s.whatsapp.net', senderJid: '910000000000@s.whatsapp.net', senderName: 'Owner', fromMe: true })));
+    expect(listContactRows(db).map((r) => [r.id, r.pushName])).toEqual([['914@s.whatsapp.net', 'Priya']]);
+  });
+});
 
 describe('pipeline', () => {
   beforeEach(() => { vi.useFakeTimers(); });

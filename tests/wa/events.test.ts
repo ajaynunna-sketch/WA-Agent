@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { proto } from '@whiskeysockets/baileys';
 import { normalize } from '../../src/ingest/normalize.js';
 import {
-  GroupNames, handleHistorySet, handleUpsert, isSelfChat, ownIdsFrom, type OwnIds,
+  GroupNames, contactsFrom, handleHistorySet, handleUpsert, isSelfChat, ownIdsFrom, type OwnIds,
 } from '../../src/wa/events.js';
 
 const fx = (n: string): proto.IWebMessageInfo =>
@@ -107,9 +107,46 @@ describe('handleHistorySet', () => {
         messages: [fx('text'), fx('group-text')] },
       OWN, names,
     );
-    expect(out).toHaveLength(2);
-    expect(out.every((e) => e.kind === 'message' && e.msg.isHistory && e.source === 'history')).toBe(true);
-    expect(out[1]!.kind === 'message' && out[1]!.msg.chatName).toBe('Sharma Website');
+    expect(out.map((e) => e.kind)).toEqual(['contacts', 'message', 'message']);
+    const msgs = out.filter((e) => e.kind === 'message');
+    expect(msgs.every((e) => e.msg.isHistory && e.source === 'history')).toBe(true);
+    expect(msgs[1]!.msg.chatName).toBe('Sharma Website');
     expect(names.has('910000000001@s.whatsapp.net')).toBe(false);
+  });
+});
+
+describe('contactsFrom', () => {
+  it('maps saved and own names', () => {
+    expect(contactsFrom([{ id: '911@s.whatsapp.net', lid: '55@lid', name: 'Ravi Kumar', notify: 'Ravi' }], OWN)).toEqual([
+      { id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: '55@lid', savedName: 'Ravi Kumar', pushName: 'Ravi' },
+    ]);
+  });
+  it('uses the LID id', () => {
+    expect(contactsFrom([{ id: '55@lid', phoneNumber: '911@s.whatsapp.net' }], OWN)).toEqual([
+      { id: '55@lid', phoneJid: '911@s.whatsapp.net', lid: '55@lid', savedName: null, pushName: null },
+    ]);
+  });
+  it('drops the owner, groups and broadcast, and strips device suffixes', () => {
+    const out = contactsFrom([
+      { id: OWN.jid, name: 'Me' }, { id: '123456789:3@lid', name: 'Me' }, { id: '1@g.us', name: 'G' },
+      { id: 'status@broadcast' }, { id: '9@newsletter' }, { id: null }, { id: '912:7@s.whatsapp.net', name: 'Asha' },
+    ], OWN);
+    expect(out.map((c) => c.id)).toEqual(['912@s.whatsapp.net']);
+  });
+});
+
+describe('handleHistorySet contacts', () => {
+  it('emits contacts from chats with names (saved names), skipping groups', () => {
+    const out = handleHistorySet(
+      { chats: [{ id: '912@s.whatsapp.net', name: 'Sharma Clinic' }, { id: '1@g.us', name: 'G' }], messages: [] }, OWN, new GroupNames(),
+    );
+    expect(out).toEqual([{ kind: 'contacts', contacts: [
+      { id: '912@s.whatsapp.net', phoneJid: '912@s.whatsapp.net', lid: null, savedName: 'Sharma Clinic', pushName: null },
+    ] }]);
+  });
+  it('emits contacts from ev.contacts', () => {
+    const out = handleHistorySet({ contacts: [{ id: '913@s.whatsapp.net', name: 'Dr Rao' }], messages: [] }, OWN, new GroupNames());
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ kind: 'contacts', contacts: [{ id: '913@s.whatsapp.net', savedName: 'Dr Rao' }] });
   });
 });

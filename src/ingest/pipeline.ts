@@ -9,7 +9,7 @@ import { classifyBatch, isTeam } from '../items/classify.js';
 import { classifyOwnMessage } from '../items/close.js';
 import {
   deleteMessage, getChat, getMessage, insertEmbedding, listPendingClassification, listPendingEmbeddings,
-  setClassifyStatus, setEmbedStatus, updateMessageText, upsertChat, upsertMessage,
+  setClassifyStatus, setEmbedStatus, updateMessageText, upsertChat, upsertContacts, upsertMessage,
 } from '../db/repo.js';
 
 export interface PipelineDeps {
@@ -93,6 +93,9 @@ export function createPipeline(deps: PipelineDeps): {
   async function handleMessage(m: NormalizedMessage): Promise<void> {
     upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName, phoneJid: m.chatPhoneJid ?? null });
     if (!upsertMessage(db, m)) return; // duplicate
+    if (!m.fromMe && m.senderName && m.chatType !== 'group' && m.senderJid) {
+      upsertContacts(db, [{ id: m.senderJid, phoneJid: null, lid: null, savedName: null, pushName: m.senderName }], now());
+    }
     const r = route(m);
     await embed(m, m.isHistory ? 'backfill' : 'classify');
     if (r === 'skip') { setClassifyStatus(db, m.id, 'skipped'); return; }
@@ -112,6 +115,7 @@ export function createPipeline(deps: PipelineDeps): {
   async function handle(e: WaEvent): Promise<void> {
     switch (e.kind) {
       case 'message': return handleMessage(e.msg);
+      case 'contacts': upsertContacts(db, e.contacts, now()); return;
       case 'delete': deleteMessage(db, e.id); return;
       case 'edit': {
         const m = getMessage(db, e.id);

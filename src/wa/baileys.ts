@@ -9,7 +9,7 @@ import type { Config } from '../config.js';
 import type { WaPort } from '../types.js';
 import type { WaEvent } from '../ingest/normalize.js';
 import { retryAwareLogger } from './retry-logger.js';
-import { GroupNames, handleHistorySet, handleUpsert, ownIdsFrom, type OwnIds } from './events.js';
+import { GroupNames, contactsFrom, handleHistorySet, handleUpsert, ownIdsFrom, type OwnIds } from './events.js';
 
 /**
  * This is the only module that talks to WhatsApp. Its one outbound path is `sendToSelf`, which
@@ -307,6 +307,13 @@ export async function createBaileysWa(
       if (!own) return;
       emit(handleHistorySet(ev, own, names));
     });
+    const onContacts = (cs: Parameters<typeof contactsFrom>[0]): void => {
+      if (!own) return;
+      const contacts = contactsFrom(cs, own);
+      if (contacts.length) emit([{ kind: 'contacts', contacts }]);
+    };
+    s.ev.on('contacts.upsert', onContacts);
+    s.ev.on('contacts.update', onContacts);
     s.ev.on('groups.update', (updates) => {
       names.update(updates);
       for (const g of updates) if (g.id && !g.subject) void refreshGroup(s, g.id);

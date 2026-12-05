@@ -19,6 +19,11 @@ describe('contacts', () => {
       { id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: '55@lid', savedName: 'Ravi Kumar', pushName: 'Ravi K', updatedAt: 2 },
     ]);
   });
+  it('stores empty strings as NULL on first insert', () => {
+    const db = openDb(':memory:');
+    upsertContacts(db, [c({ phoneJid: '', lid: '', savedName: '', pushName: '' })], 1);
+    expect(listContactRows(db)).toEqual([{ id: '911@s.whatsapp.net', phoneJid: null, lid: null, savedName: null, pushName: null, updatedAt: 1 }]);
+  });
   it('skips groups, broadcast, newsletter, empty ids', () => {
     const db = openDb(':memory:');
     upsertContacts(db, ['1@g.us', 'status@broadcast', '2@broadcast', '3@newsletter', ''].map((id) => c({ id, pushName: 'x' })), 1);

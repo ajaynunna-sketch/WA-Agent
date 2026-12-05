@@ -537,7 +537,7 @@ export function upsertContacts(db: Db, rows: readonly ContactInfo[], at: number)
     for (const r of rows) {
       const id = r.id ? bareJid(r.id) : '';
       if (!isStorableContactId(id)) continue;
-      stmt.run(id, r.phoneJid ? bareJid(r.phoneJid) : null, r.lid ? bareJid(r.lid) : null, r.savedName, r.pushName, at);
+      stmt.run(id, r.phoneJid ? bareJid(r.phoneJid) : null, r.lid ? bareJid(r.lid) : null, r.savedName || null, r.pushName || null, at);
     }
   })();
 }

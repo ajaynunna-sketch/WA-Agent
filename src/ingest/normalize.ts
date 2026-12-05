@@ -1,5 +1,5 @@
 import type { proto, WAMessageKey } from '@whiskeysockets/baileys';
-import type { MediaType, NormalizedMessage } from '../types.js';
+import type { ContactInfo, MediaType, NormalizedMessage } from '../types.js';
 
 export type MessageSource = 'live' | 'offline' | 'history';
 
@@ -12,6 +12,7 @@ export type WaEvent =
   | { kind: 'message'; msg: NormalizedMessage; source?: MessageSource }
   | { kind: 'delete'; id: string }
   | { kind: 'edit'; id: string; text: string }
+  | { kind: 'contacts'; contacts: ContactInfo[] }
   | { kind: 'ignore' };
 
 const REVOKE = 0;
