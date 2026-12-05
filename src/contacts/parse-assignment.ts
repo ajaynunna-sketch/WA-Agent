@@ -35,7 +35,7 @@ const NOT_ROLE = new Set([
   'wrong', 'slowly', 'quickly', 'group',
 ]);
 /** Roles read after "a"/"an" ("Ravi is a designer"); after "my"/"our" any role word not in NOT_ROLE is read. */
-const KNOWN_ROLES = new Set([
+export const KNOWN_ROLES: ReadonlySet<string> = new Set([
   'designer', 'developer', 'seo', 'accountant', 'manager', 'assistant', 'editor', 'writer', 'photographer', 'driver',
   'cook', 'chef', 'cashier', 'supplier', 'vendor', 'partner', 'intern', 'staff', 'doctor', 'receptionist', 'nurse',
   ...FAMILY_ROLES,
@@ -75,6 +75,8 @@ function describe(desc: string, maxWords = 3): { label: ContactLabelT | null; ro
   if (isLabel[0]) return { label: isLabel[0], role: words.slice(1).join(' ') };
   return { label: null, role: words.join(' ') };
 }
+
+export { describe as labelAndRole };
 
 /** Only label words ("team", "my clients", "on my team"), for forms with no determiner. */
 function labelOnly(desc: string): ContactLabelT | null {

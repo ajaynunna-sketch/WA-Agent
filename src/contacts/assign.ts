@@ -14,7 +14,7 @@ export { parseAssignment, roleLabel, type Assignment } from './parse-assignment.
 type Deps = CommandDeps & { now: number };
 type Person = Profile['people'][number];
 type TagContact = Extract<OwnerAction, { t: 'tag_contact' }>;
-interface Pick { c: Candidate; label: ContactLabelT; role?: string }
+export interface Pick { c: Candidate; label: ContactLabelT; role?: string }
 
 /** At most this many contacts are offered for "Which Ravi?". */
 const MAX_OPTIONS = 5;
@@ -23,11 +23,18 @@ const digits = (s: string): string => s.replace(/\D/g, '');
 /** Same number, with or without the country code (>= 10 digit suffix match); never for an empty number. */
 const samePhone = (a: string, b: string): boolean =>
   a !== '' && b !== '' && (a === b || (Math.min(a.length, b.length) >= 10 && (a.endsWith(b) || b.endsWith(a))));
-const isPerson = (x: Person, c: Candidate): boolean => samePhone(digits(x.phone), digits(c.phone)) || (!!c.lid && x.lid === c.lid);
+/** The profile person `x` is contact `c` (same number, or same LID). */
+export const isPerson = (x: Person, c: Candidate): boolean => samePhone(digits(x.phone), digits(c.phone)) || (!!c.lid && x.lid === c.lid);
 const keyOf = (c: Candidate): string => c.phone || c.lid || c.name;
 
 const line = (p: Pick): string => `• ${candidateLine(p.c)} — ${[p.label, p.role].filter(Boolean).join(', ')}`;
 const done = (picks: Pick[]): string => `Tagged:\n${picks.map(line).join('\n')}\nSay "undo" to take it back.`;
+
+/** Tags every pick in ONE undo entry and returns the confirmation listing each. */
+export function tagPicks(deps: Deps, picks: Pick[]): string {
+  tagAll(deps, picks);
+  return done(picks);
+}
 
 /** Tags every pick in ONE undo entry, replacing any earlier tag of the same person (keeping its notes). */
 function tagAll(deps: Deps, picks: Pick[]): void {
@@ -54,8 +61,7 @@ export function tagContact(deps: Deps, a: TagContact): string {
     c: { name: a.name, phone: a.phone, lid: a.lid, savedName: null, pushName: null, activity: 0 },
     label: a.label, ...(a.role ? { role: a.role } : {}),
   };
-  tagAll(deps, [pick]);
-  return done([pick]);
+  return tagPicks(deps, [pick]);
 }
 
 /**
@@ -89,10 +95,7 @@ export function assignPeople(deps: Deps, a: Assignment): string {
   }
 
   const parts: string[] = [];
-  if (picks.length) {
-    tagAll(deps, picks);
-    parts.push(done(picks));
-  }
+  if (picks.length) parts.push(tagPicks(deps, picks));
   if (unknown.length) parts.push(`I couldn't find ${andList(unknown)} in your contacts. ${PHONE_Q}`);
   const [first, ...rest] = ambiguous;
   if (rest.length) {

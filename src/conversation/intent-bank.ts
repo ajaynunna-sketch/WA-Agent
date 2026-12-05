@@ -10,7 +10,7 @@ export const INTENT_IDS = [
   'show_learned', 'forget_rule', 'forget_example', 'pause', 'resume', 'end_trial', 'list_groups',
   'track_group', 'untrack_group', 'mute', 'unmute', 'tag', 'digest_times', 'digest_length', 'digest_now',
   'help', 'undo', 'confirm', 'cancel', 'items_done', 'items_show', 'items_label', 'missed_calls',
-  'teach_rule', 'about_me', 'question',
+  'teach_rule', 'about_me', 'question', 'whos_who',
 ] as const;
 
 export type IntentId = (typeof INTENT_IDS)[number];
@@ -215,6 +215,36 @@ const BASE_BANK: IntentBankEntry[] = [
       'show group numbers',
       'list all whatsapp groups i am part of',
       'which groups can u track',
+    ],
+  },
+  {
+    id: 'whos_who',
+    describe: "see who's who in your contacts",
+    examples: [
+      "who's who",
+      'show my contacts',
+      'list my contacts',
+      'who do i chat with the most',
+      'show the people i talk to',
+      'list the people i chat with',
+      'my contacts list pls',
+      'who are my top contacts',
+      'show my top contacts so i can tag them',
+      'i want to tag my contacts',
+      'show contacts to label',
+      'let me mark who is team and who is client',
+      'which contacts have u seen',
+      'show the people list',
+      'who all do i talk to on whatsapp',
+      'contacts list with numbers',
+      'show people so i can say who is who',
+      'list people i message most',
+      'mere contacts dikhao',
+      'kaun kaun hai mere contacts mein',
+      'naa contacts chupinchu',
+      'evaru evaru unnaru naa contacts lo',
+      'en contacts kaattu',
+      'yaar yaar irukkanga en contacts la',
     ],
   },
   {
@@ -820,6 +850,10 @@ export const MULTILINGUAL_EXAMPLES: readonly MultilingualExample[] = [
   ...ml('missed_calls', 'te', ['missed calls unnaya', 'evaru call chesaru', 'ivvala evaru call chesaru'], ['మిస్డ్ కాల్స్ ఉన్నాయా']),
   ...ml('missed_calls', 'ta', ['missed call irukka', 'yaaru call panna', 'inniku yaaru call pannaanga'], ['மிஸ்டு கால் இருக்கா']),
   ...ml('missed_calls', 'hi', ['koi missed call?', 'kisne missed call kiya', 'koi missed call aaya tha'], ['किसने कॉल किया']),
+
+  ...ml('whos_who', 'te', ['naa contacts chupinchu', 'evaru evaru unnaru naa contacts lo'], ['నా కాంటాక్ట్స్ చూపించు']),
+  ...ml('whos_who', 'ta', ['en contacts kaattu', 'yaar yaar irukkanga en contacts la'], ['என் காண்டாக்ட்ஸ் காட்டு']),
+  ...ml('whos_who', 'hi', ['mere contacts dikhao', 'kaun kaun hai mere contacts mein'], ['मेरे कॉन्टैक्ट्स दिखाओ']),
 
   ...ml('question', 'te', ['sharma reply ichada', 'kumar payment pampada', 'priya em cheppindi'], ['శర్మ రిప్లై ఇచ్చాడా']),
   ...ml('question', 'ta', ['sharma reply pannaara', 'kumar payment anuppinaara', 'priya enna sonnanga'], ['ஷர்மா ரிப்ளை பண்ணாரா']),

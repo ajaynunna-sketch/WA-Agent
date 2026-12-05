@@ -401,6 +401,7 @@ export async function toAction(intent: IntentId, text: string, ctx: ParamCtx): P
   switch (intent) {
     case 'show_learned': return { t: 'show_learned' };
     case 'list_groups': return { t: 'list_groups' };
+    case 'whos_who': return { t: 'whos_who' };
     case 'help': return { t: 'help' };
     case 'undo': return { t: 'undo' };
     case 'confirm': return { t: 'confirm' };

@@ -16,6 +16,8 @@ export type Shortcut =
   | { t: 'digest'; sinceHours?: number }
   | { t: 'list_groups' }
   | { t: 'show_learned' }
+  /** "who's who", "show my contacts": the numbered list of people to tag. */
+  | { t: 'whos_who' }
   | { t: 'choose'; option: number }
   | { t: 'items'; numbers: number[]; verb: ItemVerb }
   /** "thanks", "ok", "👍": nothing to do, nothing to send. */
@@ -195,6 +197,7 @@ export function matchShortcut(text: string, ctx: ShortcutCtx): Shortcut | null {
 
   if (/^(?:list|show)(?: me)?(?: my| the| all)? groups$/.test(t)) return { t: 'list_groups' };
   if (asksWhatWasLearned(t)) return { t: 'show_learned' };
+  if (/^(?:who'?s|who is) who$|^(?:show|list)(?: me)?(?: my| all(?: my)?)? contacts$/.test(t)) return { t: 'whos_who' };
 
   // Digest
   if (/^(?:send )?(?:the |a |my )?(?:digest|summary)(?: now)?$/.test(t) && t !== 'summary') return { t: 'digest' };

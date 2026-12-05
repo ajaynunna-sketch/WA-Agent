@@ -1,10 +1,12 @@
 // Persona-based setup: the owner (or the operator, in persona.md) describes themselves in free text;
-// the small model expands it into the profile; the owner confirms a plain-English summary and picks groups.
+// the small model expands it into the profile; the owner confirms a plain-English summary, picks groups and
+// says who's who among the people they chat with most.
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { LlmClient } from '../types.js';
 import { addRule, saveProfile, type Profile } from '../profile/profile.js';
-import { recordSentByAgent } from '../db/repo.js';
+import { clearPendingActions, recordSentByAgent } from '../db/repo.js';
+import { WHO_UNREADABLE, freshPeopleList, isSkip, readWhoAnswer, whosWho } from '../contacts/whos-who.js';
 import { LlmFormatError } from '../llm/client.js';
 import { buildOnboardingPrompt, buildPersonaPrompt, type PersonaPart } from '../llm/prompts.js';
 import { commit as commitProfile, logUndoEntry, type CommandDeps, type UndoOp } from '../commands/commands.js';
@@ -269,8 +271,9 @@ export interface PersonaOnboarding {
   onAnswer(text: string): Promise<'continue' | 'done'>;
 }
 
-export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: string }): PersonaOnboarding {
+export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: string; now?: () => number }): PersonaOnboarding {
   const { llm, wa, db, profilePath } = deps;
+  const now = deps.now ?? Date.now;
   const log = deps.log ?? ((m: string, e: unknown) => console.error(`[onboarding] ${m}`, e));
   let groups: Group[] | null = null;
   let groupRetried = false;
@@ -280,6 +283,11 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
     recordSentByAgent(db, id);
   };
   const commit = (p: Profile): void => { saveProfile(profilePath, p); deps.setProfile(p); };
+  /** What the who's who list needs to tag people (no digest is run or rescheduled during onboarding). */
+  const cmdDeps = (): CommandDeps & { now: number } => ({
+    llm, wa, db, profilePath, getProfile: deps.getProfile, setProfile: deps.setProfile,
+    runDigestNow: async () => {}, onDigestSettingsChanged: () => {}, now: now(),
+  });
 
   /** Expands `raw` (capped first) and sends the summary. `correction`: an empty expansion changes nothing. */
   async function expandAndConfirm(raw: string, prefix = '', correction = false): Promise<'continue'> {
@@ -306,40 +314,69 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
   }
 
   async function finish(note?: string): Promise<'done'> {
-    const p = deps.getProfile();
-    const tracked = p.trackedGroups.map((g) => `${g.name} (${g.client})`);
-    const extra = [note, tracked.length ? `Tracking: ${tracked.join(', ')}.` : ''].filter(Boolean).join('\n');
-    if (extra) await send(extra);
+    if (note) await send(note);
     await send(PERSONA_DONE);
     commit({ ...deps.getProfile(), onboarding: 'done', personaStage: 'done' });
     return 'done';
+  }
+
+  /** What was set up at the group step: its note and the groups now tracked. */
+  function groupsNote(note?: string): string {
+    const tracked = deps.getProfile().trackedGroups.map((g) => `${g.name} (${g.client})`);
+    return [note, tracked.length ? `Tracking: ${tracked.join(', ')}.` : ''].filter(Boolean).join('\n');
+  }
+
+  /** The who's who list (after `before`, the group step's note); with no contacts yet, finishes straight away. */
+  async function askPeople(before = ''): Promise<'continue' | 'done'> {
+    const { text: list, count } = whosWho(cmdDeps());
+    if (count === 0) return finish([before, list].filter(Boolean).join('\n\n'));
+    if (before) await send(before);
+    await send(list);
+    commit({ ...deps.getProfile(), personaStage: 'people' });
+    return 'continue';
+  }
+
+  async function answerPeople(answer: string): Promise<'continue' | 'done'> {
+    if (isSkip(answer)) {
+      clearPendingActions(db);
+      return finish();
+    }
+    const at = now();
+    if (!freshPeopleList(db, at)) return askPeople();
+    const r = readWhoAnswer(cmdDeps(), answer, at);
+    if (!r?.tagged) {
+      await send(r?.reply ?? WHO_UNREADABLE);
+      return 'continue';
+    }
+    await send(r.reply);
+    return finish();
   }
 
   async function askGroups(prefix = ''): Promise<'continue' | 'done'> {
     groups = await listGroupsSorted(wa);
     if (!groups || groups.length === 0) {
       await send(groups ? NO_GROUPS : GROUPS_FAILED);
-      return finish();
+      return askPeople();
     }
     await send(`${prefix}${numberedGroups(groups)}\n\n${GROUP_QUESTION}`);
     return 'continue';
   }
 
   async function pickGroups(answer: string): Promise<'continue' | 'done'> {
-    if (answer.trim().toLowerCase() === 'skip') return finish();
+    if (answer.trim().toLowerCase() === 'skip') return askPeople();
     const gs = groups ?? (groups = await listGroupsSorted(wa)) ?? [];
     try {
       const r = await llm.json({ ...buildOnboardingPrompt('groups', answer), schema: GroupsAnswer, priority: 'ask', size: 'small' });
       const res = applyGroups(db, gs, r, deps.getProfile());
       commit(res.profile);
       groupRetried = false;
-      return finish(res.note);
+      return askPeople(groupsNote(res.note));
     } catch (err) {
       if (!isFormatError(err)) throw err;
       if (!groupRetried) { groupRetried = true; return askGroups(RETRY_PREFIX); }
       groupRetried = false;
       await send(GROUPS_UNCLEAR);
-      return finish();
+      return askPeople();
     }
   }
 
@@ -359,6 +396,7 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
         case 'need_persona': await send(ASK_PERSONA); return;
         case 'confirm': await send(personaSummary(p)); return;
         case 'groups': await askGroups(); return;
+        case 'people': await askPeople(); return;
         case 'done': await finish(); return;
       }
     },
@@ -383,6 +421,7 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
             return await expandAndConfirm(combined, '', true);
           }
           case 'groups': return await pickGroups(t);
+          case 'people': return await answerPeople(t);
           case 'done': return await finish();
         }
       } catch (err) {

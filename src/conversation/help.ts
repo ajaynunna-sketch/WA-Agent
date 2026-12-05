@@ -9,6 +9,7 @@ export const HELP_TEXT = [
   '• Tell me about you: "here\'s more about me: …"',
   '• Settings: "digest at 9am and 7pm", "keep it shorter", "pause" / "resume"',
   '• Groups: "list my groups", then "track group 3 for Sharma" or "mute group 5"',
+  '• People: "Ravi and Suresh are my team", "Sharma is a client" — or say "who\'s who" and tag them by number',
   '• See what I\'ve learned: "what have you learned", then "forget rule 2"',
   '• Changed your mind? Say "undo" to take back my last change.',
 ].join('\n');

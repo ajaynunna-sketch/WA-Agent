@@ -27,7 +27,7 @@ export const evalKey = (t: string): string =>
 /** The intent a shortcut carries out; null for an acknowledgement or an option choice. */
 export function shortcutIntent(s: Shortcut): IntentId | null {
   switch (s.t) {
-    case 'confirm': case 'cancel': case 'undo': case 'help': case 'list_groups': case 'show_learned':
+    case 'confirm': case 'cancel': case 'undo': case 'help': case 'list_groups': case 'show_learned': case 'whos_who':
       return s.t;
     case 'digest': return 'digest_now';
     case 'persona': return 'about_me';

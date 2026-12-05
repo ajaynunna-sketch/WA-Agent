@@ -69,7 +69,7 @@ describe('intent repo', () => {
 describe('intent bank', () => {
   it('covers exactly the intent ids, with 20–40 distinct examples and a description each', () => {
     expect(INTENT_BANK.map((b) => b.id).sort()).toEqual([...INTENT_IDS].sort());
-    expect(INTENT_IDS).toHaveLength(26);
+    expect(INTENT_IDS).toHaveLength(27);
     const seen = new Map<string, IntentId>();
     for (const b of INTENT_BANK) {
       expect(b.describe.trim().length, b.id).toBeGreaterThan(0);

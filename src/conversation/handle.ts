@@ -4,7 +4,7 @@
 import type { Db } from '../db/schema.js';
 import { detectCallQuestion, missedCallsReply } from './calls.js';
 import type { NormalizedMessage } from '../types.js';
-import { clearPendingActions, digestEntries, getDigest, isSentByAgent, latestPendingAction } from '../db/repo.js';
+import { clearPendingActions, digestEntries, getDigest, isSentByAgent, lastDigest, latestPendingAction } from '../db/repo.js';
 import { answerQuestion } from '../ask/answer.js';
 import { PENDING_TTL_MS, executeCommand, parseCommand, type Command, type CommandDeps } from '../commands/commands.js';
 import { matchShortcut, type ItemVerb, type Shortcut } from './shortcuts.js';
@@ -22,6 +22,7 @@ import type { IntentMatch, IntentMatcher } from './intents.js';
 import { INTENT_BANK, type IntentId } from './intent-bank.js';
 import { andList, namedNumbers, newDigestTimes, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
 import { assignPeople, parseAssignment, tagContact } from '../contacts/assign.js';
+import { WHO_SKIPPED, applyWhoAnswer, freshPeopleList, isSkip, showWhosWho } from '../contacts/whos-who.js';
 
 export type { OwnerAction } from './types.js';
 
@@ -43,7 +44,7 @@ export const PERSONA_PROMPT = 'Go ahead — send it in one message, like "here\'
 /** More description matches than this are still listed, up to this many. */
 const MAX_MATCH_OPTIONS = 6;
 /** Shortcuts that are clearly a new request: while a clarification is pending they run and replace it. */
-const INTERRUPTS: ReadonlySet<Shortcut['t']> = new Set(['items', 'digest', 'ack', 'command', 'persona']);
+const INTERRUPTS: ReadonlySet<Shortcut['t']> = new Set(['items', 'digest', 'ack', 'command', 'persona', 'whos_who']);
 const HELP_LINE = 'Or say "help" for examples.';
 const MIN_HOURS = 1;
 // The small model often labels questions as digest requests ("did anyone ask for an appointment in the
@@ -74,7 +75,7 @@ const NO_CHECK: ReadonlySet<IntentId> = new Set(['question', 'confirm', 'cancel'
  * Never learned from a correction: free-text intents (any wording fits them), and quick look-ups the owner
  * often sends right after a "no" just to look around (help, list my groups, what have you learned, undo).
  */
-const NEVER_LEARN: ReadonlySet<IntentId> = new Set(['question', 'about_me', 'teach_rule', 'help', 'list_groups', 'show_learned', 'undo']);
+const NEVER_LEARN: ReadonlySet<IntentId> = new Set(['question', 'about_me', 'teach_rule', 'help', 'list_groups', 'show_learned', 'undo', 'whos_who']);
 /** Words that turn a yes into something else ("haan but rule 3", "ok not now"). */
 const YES_BUT = /\b(?:but|not|par|lekin|magar|kaani|aana|ana)\b/i;
 /** A loosely-worded yes is taken as yes to a pending destructive action only when it is short and plain. */
@@ -281,6 +282,7 @@ async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
     case 'command': return runCommand(turn, action.cmd, turn.text);
     case 'assign': return assignPeople({ ...deps, now: turn.now }, action);
     case 'tag_contact': return tagContact({ ...deps, now: turn.now }, action);
+    case 'whos_who': return showWhosWho({ ...deps, now: turn.now });
     case 'confirm': case 'cancel': case 'undo': case 'list_groups': case 'show_learned':
       return commandAction(deps, action.t, turn.now);
   }
@@ -358,14 +360,15 @@ export async function handleOwnerMessage(deps: ConversationDeps, m: NormalizedMe
 /** A yes/no confirmation (not a clarification) is waiting and still fresh. */
 function confirmPending(deps: ConversationDeps, now: number): boolean {
   const row = latestPendingAction<{ kind?: string }>(deps.db);
-  return !!row && row.payload.kind !== 'clarify' && now - row.createdAt <= PENDING_TTL_MS;
+  // Clarifications and the who's who list have a kind; a stashed confirmation has none.
+  return !!row && row.payload.kind === undefined && now - row.createdAt <= PENDING_TTL_MS;
 }
 
 /** The intent a shortcut carries out, for learning a declined check's words under it (none for yes/no/thanks). */
 function shortcutIntent(sc: Shortcut): IntentId | null {
   switch (sc.t) {
     case 'digest': return 'digest_now';
-    case 'help': case 'undo': case 'list_groups': case 'show_learned': return sc.t;
+    case 'help': case 'undo': case 'list_groups': case 'show_learned': case 'whos_who': return sc.t;
     case 'persona': return 'about_me';
     case 'items': return sc.verb.kind === 'done' ? 'items_done' : sc.verb.kind === 'label' ? 'items_label' : sc.verb.kind === 'show' ? 'items_show' : null;
     case 'command': {
@@ -477,6 +480,18 @@ async function respond(turn: Turn, pending: Clarification | null, forced?: Short
       return reply;
     }
   }
+  // 1b. An answer to the who's who list, when it is the last numbered list shown (numbers after a newer digest are
+  // the digest's), unless the message swipe-replies to a digest.
+  const people = open ? null : freshPeopleList(deps.db, now);
+  if (people && people.createdAt > (lastDigest(deps.db)?.sentAt ?? 0) && !refFor(turn)?.quoted) {
+    if (isSkip(text)) {
+      clearPendingActions(deps.db);
+      return WHO_SKIPPED;
+    }
+    const reply = applyWhoAnswer(deps, text, now);
+    if (reply !== null) return reply;
+  }
+
   /** A check not answered yes or no lapses once the message turns out to be something else. */
   const lapseCheck = (): void => {
     if (!open?.check) return;

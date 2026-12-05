@@ -12,6 +12,7 @@ export type OwnerAction =
   | { t: 'persona'; text: string }
   | { t: 'help' } | { t: 'confirm' } | { t: 'cancel' } | { t: 'undo' }
   | { t: 'list_groups' } | { t: 'show_learned' }
+  | { t: 'whos_who' } // the numbered list of the people chatted with most, to tag by number
   | { t: 'calls'; sinceHours: number; label: string } // missed calls in a window, from the stored call records
   | { t: 'ack' } // "thanks", "👍": nothing to send
   | { t: 'command'; cmd: Command } // a numbered command from a shortcut ("forget rule 2", "mute 4")

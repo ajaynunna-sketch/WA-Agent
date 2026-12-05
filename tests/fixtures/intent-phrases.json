@@ -303,5 +303,11 @@
   {"text":"kadantha 3 naal la kumar quote anuppinara","expect":"question","lang":"ta","script":"latin","hard":true},
   {"text":"indha vaaram priya order confirm pannala?","expect":"question","lang":"ta","script":"latin","hard":true},
   {"text":"kaalaila irundhu yaaru delivery pathi kettanga","expect":"question","lang":"ta","script":"latin","hard":true},
-  {"text":"நேத்து ரமேஷ் பணம் அனுப்பினாரா?","expect":"question","lang":"ta","script":"native","hard":true}
+  {"text":"நேத்து ரமேஷ் பணம் அனுப்பினாரா?","expect":"question","lang":"ta","script":"native","hard":true},
+  {"text":"who is who in my phone","expect":"whos_who","lang":"en","script":"latin"},
+  {"text":"show everyone i chat with a lot","expect":"whos_who","lang":"en","script":"latin"},
+  {"text":"give me the list of my contacts to tag","expect":"whos_who","lang":"en","script":"latin"},
+  {"text":"sab contacts ki list do","expect":"whos_who","lang":"hi","script":"latin"},
+  {"text":"naa contacts list ivvu","expect":"whos_who","lang":"te","script":"latin"},
+  {"text":"en contacts list kudu","expect":"whos_who","lang":"ta","script":"latin"}
 ]

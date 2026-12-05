@@ -1028,3 +1028,79 @@ describe('assigning people by name', () => {
     expect(s.profile.people).toEqual([{ name: 'Ravi Supplier', phone: '+912', label: 'team', role: 'designer' }]);
   });
 });
+
+describe("who's who", () => {
+  /** Ravi Kumar (most active), then Suresh. */
+  const contacts = (s: ReturnType<typeof setup>) => {
+    upsertContacts(s.db, [
+      { id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: null, savedName: 'Ravi Kumar', pushName: null },
+      { id: '913@s.whatsapp.net', phoneJid: '913@s.whatsapp.net', lid: null, savedName: 'Suresh', pushName: null },
+    ], NOW);
+    for (const [j, n] of [['911@s.whatsapp.net', 3], ['913@s.whatsapp.net', 2]] as const) {
+      for (let i = 0; i < n; i++) upsertMessage(s.db, makeMsg({ chatId: j, senderJid: j, ts: NOW - 60_000 }));
+    }
+  };
+
+  it('"who\'s who" and "show my contacts" show the list without an LLM call', async () => {
+    const s = setup();
+    contacts(s);
+    for (const t of ["who's who", 'Whos who?', 'show my contacts', 'list my contacts']) {
+      const r = await s.say(t);
+      expect(r, t).toContain('1. Ravi Kumar (+911)\n2. Suresh (+913)');
+    }
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('the whos_who intent shows the list', async () => {
+    const s = setup();
+    contacts(s);
+    s.deps.intents = stubIntents({ 'mere contacts mein kaun kaun hai': ['whos_who', 'act'] });
+    expect(await s.say('mere contacts mein kaun kaun hai')).toContain('2. Suresh (+913)');
+    expect(understood(s.llm)).toBe(false);
+  });
+
+  it('numbers go to whichever list was shown last', async () => {
+    const s = setup(); // a digest went out an hour ago
+    contacts(s);
+    s.tick(1000);
+    await s.say("who's who");
+    const r = await s.say('2 is a client');
+    expect(r).toContain('• Suresh (+913) — client');
+    expect(s.profile.people).toEqual([{ name: 'Suresh', phone: '+913', label: 'client' }]);
+    expect(s.item(s.b.id).kind).toBe('request');
+
+    // A digest sent after the list: its numbers win again.
+    s.tick(1000);
+    const d = insertDigest(s.db, { sentAt: NOW + 2000, periodStart: 0, periodEnd: NOW, trial: false, content: 'digest 2' });
+    insertDigestEntries(s.db, d, [
+      { n: 1, itemId: s.a.id, messageId: s.a.m.id, chatId: PRIYA, line: '1. *Priya* — wants the quote' },
+      { n: 2, itemId: s.b.id, messageId: s.b.m.id, chatId: GROUP, line: '2. *Sharma Traders* — invoice pending' },
+    ]);
+    s.tick(1000);
+    expect(await s.say('2 is a lead')).toContain('invoice pending');
+    expect(s.profile.people).toEqual([{ name: 'Suresh', phone: '+913', label: 'client' }]);
+  });
+
+  it('a swipe-reply to the digest still acts on the digest; "ok" and "yes" are not answers to the list', async () => {
+    const s = setup();
+    contacts(s);
+    s.tick(1000);
+    await s.say("who's who");
+    expect(await s.say('ok')).toBe('');
+    expect(await s.say('yes')).toBe("There's nothing waiting for a yes right now.");
+    expect(await s.say('2 is a lead', { quotedId: 'DIGEST-CHUNK-1', quotedText: '2. *Sharma Traders* — invoice pending' })).toContain('invoice pending');
+    expect(s.profile.people).toEqual([]);
+    // The list is still there for the next answer.
+    expect(await s.say('1 is my designer')).toContain('• Ravi Kumar (+911) — team, designer');
+  });
+
+  it('"skip" lets the list go', async () => {
+    const s = setup();
+    contacts(s);
+    s.tick(1000);
+    await s.say("who's who");
+    expect(await s.say('skip')).toMatch(/^OK/);
+    expect(s.llm.calls).toHaveLength(0);
+    expect(s.profile.people).toEqual([]);
+  });
+});

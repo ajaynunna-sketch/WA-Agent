@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, loadProfile, saveProfile, type Profile } from '../../src/profile/profile.js';
-import { getChat, isSentByAgent } from '../../src/db/repo.js';
+import { getChat, isSentByAgent, upsertContacts, upsertMessage } from '../../src/db/repo.js';
+import { NO_CONTACTS, WHO_INSTRUCTION } from '../../src/contacts/whos-who.js';
 import { PRIVACY_LINE, QUESTIONS, createInterview } from '../../src/onboarding/interview.js';
 import {
   ASK_PERSONA, PERSONA_DONE, PERSONA_MAX, PERSONA_MODEL_DOWN, PERSONA_TOO_LONG, createPersonaOnboarding, isLooksGood, mergePersona, readPersonaFile,
@@ -39,6 +40,19 @@ function queueExpansion(llm: FakeLlm, e: typeof EXPANDED = EXPANDED): void {
   llm.queueJson(e.people);
 }
 
+const NOW = 1_800_000_000_000;
+
+/** Ravi Kumar (most active) and Sharma Clinic, chatted with this month. */
+function addContacts(db: ReturnType<typeof openDb>): void {
+  upsertContacts(db, [
+    { id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: null, savedName: 'Ravi Kumar', pushName: null },
+    { id: '912@s.whatsapp.net', phoneJid: '912@s.whatsapp.net', lid: null, savedName: 'Sharma Clinic', pushName: null },
+  ], NOW);
+  for (const [j, n] of [['911@s.whatsapp.net', 3], ['912@s.whatsapp.net', 1]] as const) {
+    for (let i = 0; i < n; i++) upsertMessage(db, makeMsg({ chatId: j, senderJid: j, ts: NOW - 60_000 }));
+  }
+}
+
 function setup(init: Record<string, unknown> = {}, personaText?: string) {
   const db = openDb(':memory:');
   const llm = new FakeLlm();
@@ -49,7 +63,7 @@ function setup(init: Record<string, unknown> = {}, personaText?: string) {
   if (personaText !== undefined) writeFileSync(personaPath, personaText);
   let profile: Profile = ProfileSchema.parse(init);
   saveProfile(profilePath, profile);
-  const deps = { db, llm, wa, profilePath, personaPath, getProfile: () => profile, setProfile: (p: Profile) => { profile = p; } };
+  const deps = { db, llm, wa, profilePath, personaPath, getProfile: () => profile, setProfile: (p: Profile) => { profile = p; }, now: () => NOW };
   return { db, llm, wa, deps, profilePath, flow: createPersonaOnboarding(deps), get profile() { return profile; } };
 }
 
@@ -163,6 +177,59 @@ describe('persona onboarding', () => {
     expect(await s.flow.onAnswer('yes')).toBe('done');
     expect(s.wa.sent.at(-1)).toBe(PERSONA_DONE);
     expect(s.profile.onboarding).toBe('done');
+  });
+
+  it('after groups are picked, the who\'s who list is sent and the stage is people', async () => {
+    const s = setup({ personaStage: 'groups' });
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    addContacts(s.db);
+    expect(await s.flow.onAnswer('skip')).toBe('continue');
+    const list = s.wa.sent.at(-1)!;
+    expect(list).toContain('1. Ravi Kumar (+911)\n2. Sharma Clinic (+912)');
+    expect(list).toContain(WHO_INSTRUCTION);
+    expect(s.profile.personaStage).toBe('people');
+    expect(s.profile.onboarding).toBe('pending');
+    expect(loadProfile(s.profilePath).personaStage).toBe('people');
+    // A restart re-sends the list.
+    await s.flow.start();
+    expect(s.wa.sent.at(-1)).toBe(list);
+  });
+
+  it('a who\'s who answer tags the people and finishes', async () => {
+    const s = setup({ personaStage: 'groups' });
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    addContacts(s.db);
+    await s.flow.onAnswer('skip');
+    expect(await s.flow.onAnswer('1 is team, 1 designer; 2 is a client')).toBe('done');
+    expect(s.profile.people).toEqual([
+      { name: 'Ravi Kumar', phone: '+911', label: 'team', role: 'designer' },
+      { name: 'Sharma Clinic', phone: '+912', label: 'client' },
+    ]);
+    expect(s.wa.sent.at(-2)).toContain('• Ravi Kumar (+911) — team, designer');
+    expect(s.wa.sent.at(-1)).toBe(PERSONA_DONE);
+    expect(s.profile.onboarding).toBe('done');
+    expect(s.profile.personaStage).toBe('done');
+  });
+
+  it('a reply that is not an answer asks again; "skip" at the people step finishes', async () => {
+    const s = setup({ personaStage: 'groups' });
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    addContacts(s.db);
+    await s.flow.onAnswer('skip');
+    expect(await s.flow.onAnswer('hmm not sure')).toBe('continue');
+    expect(s.wa.sent.at(-1)).toContain(WHO_INSTRUCTION);
+    expect(await s.flow.onAnswer('Skip')).toBe('done');
+    expect(s.profile.people).toEqual([]);
+    expect(s.wa.sent.at(-1)).toBe(PERSONA_DONE);
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('empty contacts skips who\'s who', async () => {
+    const s = setup({ personaStage: 'groups' });
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    expect(await s.flow.onAnswer('skip')).toBe('done');
+    expect(s.wa.sent).toEqual([NO_CONTACTS, PERSONA_DONE]);
+    expect(s.profile.personaStage).toBe('done');
   });
 
   it('corrections re-expand and re-send summary', async () => {

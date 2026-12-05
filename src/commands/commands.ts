@@ -497,7 +497,8 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
 function confirm(deps: CommandDeps, now: number): string {
   const { db } = deps;
   const newest = latestPendingAction<PendingPayload & { kind?: string }>(db);
-  if (!newest || newest.payload.kind === 'clarify') return "There's nothing waiting for a yes right now.";
+  // Clarifications and the who's who list have a kind; a stashed confirmation has none.
+  if (!newest || newest.payload.kind !== undefined) return "There's nothing waiting for a yes right now.";
   clearPendingActions(db);
   if (now - newest.createdAt > PENDING_TTL_MS) return 'That was more than 10 minutes ago, so I let it go — just ask again.';
   const { op, description } = newest.payload;

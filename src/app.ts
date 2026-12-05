@@ -141,7 +141,7 @@ export async function startAppWith(deps: AppDeps): Promise<AppHandle> {
   });
   // The deployment folder is mounted at the data dir, so the operator's persona.md sits next to profile.yaml.
   const persona = createPersonaOnboarding({
-    llm, wa: agentWa, db, profilePath, getProfile, setProfile, personaPath: join(cfg.dataDir, 'persona.md'),
+    llm, wa: agentWa, db, profilePath, getProfile, setProfile, personaPath: join(cfg.dataDir, 'persona.md'), now,
     log: (msg, err) => log.error({ err, module: 'onboarding' }, msg),
   });
   // Matches any wording of a command by meaning (local embeddings; bank vectors cached in the DB).
