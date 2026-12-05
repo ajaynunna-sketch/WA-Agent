@@ -21,6 +21,7 @@ import type { OwnerAction } from './types.js';
 import type { IntentMatch, IntentMatcher } from './intents.js';
 import { INTENT_BANK, type IntentId } from './intent-bank.js';
 import { andList, namedNumbers, newDigestTimes, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
+import { assignPeople, parseAssignment, tagContact } from '../contacts/assign.js';
 
 export type { OwnerAction } from './types.js';
 
@@ -223,7 +224,20 @@ async function settingAction(turn: Turn, text: string): Promise<string> {
     }
     return executeCommand(deps, next, turn.now);
   }
-  return executeCommand(deps, cmd, turn.now);
+  return runCommand(turn, cmd, text);
+}
+
+/**
+ * A tag with no phone number names people: they are resolved against the saved contacts (in src/contacts, which
+ * commands.ts can't import). The owner's own words are read first; the model's name is the fallback.
+ */
+function runCommand(turn: Turn, cmd: Command, text: string): Promise<string> {
+  const { deps } = turn;
+  if (cmd.type !== 'tag' || /\d/.test(cmd.phone)) return executeCommand(deps, cmd, turn.now);
+  const parsed = parseAssignment(text);
+  const role = cmd.role?.trim();
+  const people = parsed?.people ?? cmd.name.split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean).map((name) => (role ? { name, role } : { name }));
+  return Promise.resolve(assignPeople({ ...deps, now: turn.now }, { people, label: parsed ? parsed.label : cmd.label }));
 }
 
 async function feedbackAction(turn: Turn, text: string): Promise<string> {
@@ -263,7 +277,9 @@ async function runAction(turn: Turn, action: OwnerAction): Promise<string> {
     case 'help': return HELP_TEXT;
     case 'calls': return missedCallsReply(deps.db, deps.getProfile(), turn.now, action);
     case 'ack': return ''; // "thanks", "👍": nothing to send
-    case 'command': return executeCommand(deps, action.cmd, turn.now);
+    case 'command': return runCommand(turn, action.cmd, turn.text);
+    case 'assign': return assignPeople({ ...deps, now: turn.now }, action);
+    case 'tag_contact': return tagContact({ ...deps, now: turn.now }, action);
     case 'confirm': case 'cancel': case 'undo': case 'list_groups': case 'show_learned':
       return commandAction(deps, action.t, turn.now);
   }

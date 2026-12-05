@@ -141,8 +141,30 @@ describe('toAction: small LLM extraction', () => {
     c.llm.queueJson({ phone: '000', name: 'Ravi', label: 'team' });
     expect(await toAction('tag', "Ravi's number +91 98765 43210, he works with me", c))
       .toEqual({ t: 'command', cmd: { type: 'tag', phone: '+91 98765 43210', name: 'Ravi', label: 'team' } });
-    c.llm.queueJson({ phone: '', name: 'Ravi', label: 'team' });
-    expect(await toAction('tag', 'ravi is on my team', c)).toEqual({ needs: expect.stringContaining('phone number') });
+  });
+
+  it('tag with no phone reads names and roles and returns an assign action, without the LLM', async () => {
+    const c = ctx();
+    expect(await toAction('tag', 'ravi is on my team', c)).toEqual({ t: 'assign', people: [{ name: 'ravi' }], label: 'team' });
+    expect(await toAction('tag', 'Ravi and Suresh are my team', c))
+      .toEqual({ t: 'assign', people: [{ name: 'Ravi' }, { name: 'Suresh' }], label: 'team' });
+    expect(await toAction('tag', 'Ravi is my designer and Suresh does SEO', c))
+      .toEqual({ t: 'assign', people: [{ name: 'Ravi', role: 'designer' }, { name: 'Suresh', role: 'SEO' }], label: 'team' });
+    expect(c.llm.calls).toHaveLength(0);
+  });
+
+  it('tag with no phone falls back to the LLM for names, and asks for a name when there is none', async () => {
+    const c = ctx();
+    c.llm.queueJson({ people: [{ name: 'Suresh', role: 'designer' }], label: null });
+    expect(await toAction('tag', 'note down suresh for design work', c)).toEqual({ t: 'assign', people: [{ name: 'Suresh', role: 'designer' }], label: null });
+    expect(c.llm.calls[0]!.system).toContain('people');
+    c.llm.queueJson({ people: [], label: 'client' });
+    expect(await toAction('tag', 'save this contact as client', c)).toEqual({ needs: expect.stringContaining("What's their name?") });
+  });
+
+  it('tag with a phone keeps the phone path and adds the role', async () => {
+    expect(await toAction('tag', 'Priya 9876543210 is my designer', ctx()))
+      .toEqual({ t: 'command', cmd: { type: 'tag', phone: '9876543210', name: 'Priya', label: 'team', role: 'designer' } });
   });
 
   it('unusable model output becomes the plain question; a transport error propagates', async () => {
@@ -225,6 +247,7 @@ describe('review fixes', () => {
     expect(paramSummary({ t: 'command', cmd: { type: 'track_group', index: 3, client: 'Sharma', purpose: 'SEO' } })).toBe('group 3 for Sharma, SEO');
     expect(paramSummary({ t: 'command', cmd: { type: 'unmute', target: 'Cricket' } })).toBe('Cricket');
     expect(paramSummary({ t: 'command', cmd: { type: 'tag', phone: '+91 98765 43210', name: 'Ravi', label: 'team' } })).toBe('Ravi, +91 98765 43210, team');
+    expect(paramSummary({ t: 'assign', people: [{ name: 'Ravi', role: 'designer' }, { name: 'Suresh' }], label: 'team' })).toBe('Ravi (designer) and Suresh, team');
     expect(paramSummary({ t: 'digest', sinceHours: 48 })).toBe('last 48 hours');
     expect(paramSummary({ t: 'items', numbers: [2], verb: { kind: 'show' } })).toBe('item 2');
     expect(paramSummary({ t: 'items', numbers: [1, 3], verb: { kind: 'label', label: 'lead' } })).toBe('items 1 and 3: lead');

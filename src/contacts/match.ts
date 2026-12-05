@@ -11,12 +11,12 @@ const DAY = 86_400_000;
 const PN = '@s.whatsapp.net';
 
 /** NFKD, strip marks, lowercase, non letters/digits -> space, collapse. */
-function norm(s: string): string {
+export function normName(s: string): string {
   return s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 function score(name: string, q: string, qWords: string[]): number {
-  const n = norm(name);
+  const n = normName(name);
   if (!n) return 0;
   if (n === q) return 3;
   const words = n.split(' ');
@@ -76,7 +76,7 @@ const byRank = (a: Person, b: Person): number =>
   Number(!!b.savedName) - Number(!!a.savedName) || b.activity - a.activity || a.name.localeCompare(b.name);
 
 function scored(db: Db, query: string, now: number): { p: Person; s: number }[] {
-  const q = norm(query);
+  const q = normName(query);
   if ([...q].filter((ch) => ch !== ' ').length < 2) return [];
   const qWords = q.split(' ');
   const res: { p: Person; s: number }[] = [];

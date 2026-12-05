@@ -12,6 +12,7 @@ import { HELP_TEXT } from '../../src/conversation/help.js';
 import { pendingClarification } from '../../src/conversation/clarify.js';
 import { createRouter, MODEL_DOWN_REPLY, describeFailure } from '../../src/wa/router.js';
 import { FakeLlm, FakeWa, makeMsg } from '../fakes.js';
+import { upsertContacts } from '../../src/db/repo.js';
 import { createIntentMatcher, type IntentMatch, type IntentMatcher } from '../../src/conversation/intents.js';
 import { INTENT_BANK, type IntentId } from '../../src/conversation/intent-bank.js';
 
@@ -971,5 +972,47 @@ describe('final review fix wave', () => {
     expect(understood(s.llm)).toBe(true);
     const u = s.llm.calls.find((c) => c.system.includes(UNDERSTAND))!;
     expect(u.user).toContain('Sharma Traders');
+  });
+});
+
+describe('assigning people by name', () => {
+  const contacts = (s: ReturnType<typeof setup>) => upsertContacts(s.db, [
+    { id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: '55@lid', savedName: 'Ravi Kumar', pushName: null },
+    { id: '913@s.whatsapp.net', phoneJid: '913@s.whatsapp.net', lid: null, savedName: 'Suresh', pushName: null },
+  ], NOW);
+
+  it('"Ravi and Suresh are my team" is tagged without an understand call when the intent matches tag', async () => {
+    const s = setup();
+    contacts(s);
+    s.deps.intents = stubIntents({ 'Ravi and Suresh are my team': ['tag', 'act'] });
+    const r = await s.say('Ravi and Suresh are my team');
+    expect(r).toContain('• Ravi Kumar (+911) — team');
+    expect(r).toContain('• Suresh (+913) — team');
+    expect(s.llm.calls).toHaveLength(0);
+    expect(s.profile.people.map((p) => p.name)).toEqual(['Ravi Kumar', 'Suresh']);
+    expect(await s.say('undo')).toBe('Undone.');
+    expect(s.profile.people).toEqual([]);
+  });
+
+  it('the understand → setting path resolves a tag with no phone by name', async () => {
+    const s = setup();
+    contacts(s);
+    s.llm.queueJson({ kind: 'setting' });
+    s.llm.queueJson({ type: 'tag', name: 'Ravi', phone: '', label: 'team' });
+    const r = await s.say('ravi ni team lo add cheyyi');
+    expect(r).toContain('• Ravi Kumar (+911) — team');
+    expect(s.profile.people).toEqual([{ name: 'Ravi Kumar', phone: '+911', lid: '55@lid', label: 'team' }]);
+  });
+
+  it('answering "2" to "Which Ravi?" tags that contact', async () => {
+    const s = setup();
+    upsertContacts(s.db, [
+      { id: '911@s.whatsapp.net', phoneJid: '911@s.whatsapp.net', lid: '55@lid', savedName: 'Ravi Kumar', pushName: null },
+      { id: '912@s.whatsapp.net', phoneJid: '912@s.whatsapp.net', lid: null, savedName: 'Ravi Supplier', pushName: null },
+    ], NOW);
+    s.deps.intents = stubIntents({ 'Ravi is my designer': ['tag', 'act'] });
+    expect(await s.say('Ravi is my designer')).toMatch(/^Which Ravi\?/);
+    expect(await s.say('2')).toContain('Ravi Supplier (+912) — team, designer');
+    expect(s.profile.people).toEqual([{ name: 'Ravi Supplier', phone: '+912', label: 'team', role: 'designer' }]);
   });
 });

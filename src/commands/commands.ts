@@ -46,7 +46,7 @@ const Time = z.string();
 const CommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('correction'), excerpt: z.string(), label: z.string() }),
   z.object({ type: z.literal('add_rule'), text: z.string() }),
-  z.object({ type: z.literal('tag'), phone: z.string(), name: z.string(), label: ContactLabel }),
+  z.object({ type: z.literal('tag'), phone: z.string(), name: z.string(), label: ContactLabel, role: z.string().nullish() }),
   z.object({ type: z.literal('mute'), target: z.string() }),
   z.object({ type: z.literal('unmute'), target: z.string() }),
   z.object({
@@ -373,7 +373,8 @@ export async function executeCommand(deps: CommandDeps, cmd: Command, now: numbe
       // Same number with/without country code counts as the same person (>=10 digits suffix match).
       const same = (a: string, b: string): boolean => a === b || (Math.min(a.length, b.length) >= 10 && (a.endsWith(b) || b.endsWith(a)));
       const people = p.people.filter((x) => !same(digitsOf(x.phone), d));
-      const added: Person = { name, phone: `+${d}`, label: cmd.label };
+      const role = clean(cmd.role ?? '');
+      const added: Person = { name, phone: `+${d}`, label: cmd.label, ...(role ? { role } : {}) };
       logUndo({ ops: [{ k: 'person', added, removed: p.people.filter((x) => !people.includes(x)) }] });
       commit(deps, { ...p, people: [...people, added] });
       return DONE(`tagged ${name} as ${cmd.label}`);

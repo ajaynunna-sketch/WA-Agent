@@ -7,6 +7,7 @@ import { bareJid } from '../ingest/normalize.js';
 export const MAX_TRACKED_GROUPS = 15;
 
 export const ContactLabel = z.enum(['client', 'lead', 'vip', 'team', 'family', 'muted', 'other']);
+export type ContactLabelT = z.infer<typeof ContactLabel>;
 
 /** Marks a rule or person that came from expanding the persona (replaced when the persona is re-expanded). */
 const Source = z.enum(['persona']).optional();

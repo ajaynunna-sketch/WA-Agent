@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { LlmFormatError } from '../llm/client.js';
 import { buildIntentParamsPrompt, type ParamIntent } from '../llm/prompts.js';
 import { ContactLabel } from '../profile/profile.js';
+import { parseAssignment, roleLabel } from '../contacts/parse-assignment.js';
 import { normalizeTime, MAX_DIGEST_TIMES } from '../onboarding/interview.js';
 import type { LlmClient } from '../types.js';
 import type { IntentId } from './intent-bank.js';
@@ -225,7 +226,10 @@ const PARAM_SCHEMAS = {
       z.number().int().positive().nullish()).catch(null),
     client: str, purpose: str,
   }),
-  tag: z.object({ phone: str, name: str, label: ContactLabel.nullish().catch(null) }),
+  tag: z.object({
+    phone: str, name: str, label: ContactLabel.nullish().catch(null),
+    people: z.array(z.object({ name: str, role: str })).nullish().catch(null),
+  }),
   mute: z.object({ target: str }),
   unmute: z.object({ target: str }),
 } as const;
@@ -273,20 +277,36 @@ async function muteTarget(verb: 'mute' | 'unmute', text: string, ctx: ParamCtx):
   return { t: 'command', cmd: { type: verb, target } };
 }
 
+/**
+ * With a phone number in the text: one contact by number (the role read from "… is my designer"). Without one:
+ * people by name ("Ravi and Suresh are my team"), resolved against the saved contacts when the action runs; a
+ * number the model reads into a message that has none is never used.
+ */
 async function tag(text: string, ctx: ParamCtx): Promise<IntentResult> {
-  let phone = phoneIn(text);
-  let label = TAG_LABELS.find(([re]) => re.test(text))?.[1] ?? null;
-  let name = phone && label ? tagName(text, phone) : null;
-  if (!phone || !label || !name) {
+  const phone = phoneIn(text);
+  if (!phone) {
+    let a = parseAssignment(text);
+    if (!a) {
+      const p = await extract('tag', text, ctx);
+      const people = (p?.people ?? []).filter((x) => x.name).map((x) => (x.role ? { name: x.name, role: x.role } : { name: x.name }));
+      if (people.length === 0 && p?.name) people.push({ name: p.name });
+      a = people.length ? { people, label: p?.label ?? null } : null;
+    }
+    return a ? { t: 'assign', people: a.people, label: a.label } : { needs: NAME_Q };
+  }
+  const parsed = parseAssignment(text.replace(phone, ' '));
+  const one = parsed?.people.length === 1 ? parsed.people[0]! : null;
+  const role = one?.role;
+  let label = TAG_LABELS.find(([re]) => re.test(text))?.[1] ?? parsed?.label ?? (role ? roleLabel(role) : null);
+  let name = one?.name ?? (label ? tagName(text, phone) : null);
+  if (!label || !name) {
     const p = await extract('tag', text, ctx);
-    if (!phone && p?.phone && p.phone.replace(/\D/g, '').length >= 7) phone = p.phone;
     label ??= p?.label ?? null;
     name ??= p?.name || null;
   }
-  if (!phone) return { needs: PHONE_Q };
   if (!name) return { needs: NAME_Q };
   if (!label) return { needs: LABEL_Q };
-  return { t: 'command', cmd: { type: 'tag', phone, name, label } };
+  return { t: 'command', cmd: { type: 'tag', phone, name, label, ...(role ? { role } : {}) } };
 }
 
 const NUM = String.raw`#?\d{1,3}(?:st|nd|rd|th)?`;
@@ -358,13 +378,18 @@ export function paramSummary(a: OwnerAction): string | null {
       return a.verb.kind === 'label' ? `${which}: ${a.verb.label}` : which;
     }
     case 'calls': return a.label;
+    case 'assign': {
+      const who = andList(a.people.map((p) => (p.role ? `${p.name} (${p.role})` : p.name)));
+      return a.label ? `${who}, ${a.label}` : who;
+    }
+    case 'tag_contact': return [a.name, a.label, a.role].filter(Boolean).join(', ');
     case 'command': {
       const c = a.cmd;
       switch (c.type) {
         case 'set_digest': return [c.times?.length ? andList(c.times) : null, c.maxLength ?? null].filter(Boolean).join(', ') || null;
         case 'track_group': return `group ${c.index} for ${c.client}${c.purpose ? `, ${c.purpose}` : ''}`;
         case 'unmute': return c.target;
-        case 'tag': return `${c.name}, ${c.phone}, ${c.label}`;
+        case 'tag': return [c.name, c.phone, c.label, c.role].filter(Boolean).join(', ');
         default: return null;
       }
     }

@@ -1,4 +1,5 @@
 import type { Command } from '../commands/commands.js';
+import type { ContactLabelT } from '../profile/profile.js';
 import type { ItemVerb } from './shortcuts.js';
 
 export type OwnerAction =
@@ -13,4 +14,8 @@ export type OwnerAction =
   | { t: 'list_groups' } | { t: 'show_learned' }
   | { t: 'calls'; sinceHours: number; label: string } // missed calls in a window, from the stored call records
   | { t: 'ack' } // "thanks", "👍": nothing to send
-  | { t: 'command'; cmd: Command }; // a numbered command from a shortcut ("forget rule 2", "mute 4")
+  | { t: 'command'; cmd: Command } // a numbered command from a shortcut ("forget rule 2", "mute 4")
+  // "Ravi and Suresh are my team": names resolved against the saved contacts. label null: each from its role.
+  | { t: 'assign'; people: { name: string; role?: string }[]; label: ContactLabelT | null }
+  // One resolved contact, e.g. the owner's answer to "Which Ravi?".
+  | { t: 'tag_contact'; name: string; phone: string; lid: string | null; label: ContactLabelT; role?: string };
