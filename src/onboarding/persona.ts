@@ -362,6 +362,7 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
     }
     const named = r ? null : parseAssignment(answer);
     if (named) {
+      clearPendingActions(db); // the numbered list is done with; a "Which …?" question from assignPeople may replace it
       await send(`${assignPeople(cmdDeps(), named)}\n\n${KEEP_TAGGING}`);
       return finish();
     }

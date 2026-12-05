@@ -63,7 +63,10 @@ function people(db: Db, since: number): Person[] {
   for (const r of rows) { const ks = keysOf(r); for (const k of ks) union(ks[0], k); }
   // Messages per id; a person's activity counts each message once, even when it is keyed by both their phone and LID.
   const messages = new Map<string, string[]>();
-  for (const { key, id } of contactMessageKeys(db, since)) messages.set(id, [...(messages.get(id) ?? []), key]);
+  for (const { key, id } of contactMessageKeys(db, since)) {
+    const keys = messages.get(id);
+    if (keys) keys.push(key); else messages.set(id, [key]);
+  }
   const groups = new Map<string, typeof rows>();
   for (const r of rows) { const g = find(r.id); groups.set(g, [...(groups.get(g) ?? []), r]); }
   const out: Person[] = [];

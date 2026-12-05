@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema, loadProfile, saveProfile, type Profile } from '../../src/profile/profile.js';
 import { getChat, isSentByAgent, upsertContacts, upsertMessage } from '../../src/db/repo.js';
-import { NO_CONTACTS, WHO_INSTRUCTION } from '../../src/contacts/whos-who.js';
+import { NO_CONTACTS, WHO_INSTRUCTION, freshPeopleList } from '../../src/contacts/whos-who.js';
 import { PRIVACY_LINE, QUESTIONS, createInterview } from '../../src/onboarding/interview.js';
 import {
   ASK_PERSONA, KEEP_TAGGING, PEOPLE_LATER, PERSONA_DONE, PERSONA_MAX, PERSONA_MODEL_DOWN, PERSONA_TOO_LONG, createPersonaOnboarding, isLooksGood, mergePersona, readPersonaFile,
@@ -263,6 +263,8 @@ describe('persona onboarding', () => {
     expect(s.wa.sent.at(-2)).toContain(KEEP_TAGGING);
     expect(s.wa.sent.at(-1)).toBe(PERSONA_DONE);
     expect(s.llm.calls).toHaveLength(0);
+    // the numbered list is finished with: later "2 is a lead" must not tag person 2
+    expect(freshPeopleList(s.db, Date.now())).toBeNull();
   });
 
   it('empty contacts skips who\'s who', async () => {
