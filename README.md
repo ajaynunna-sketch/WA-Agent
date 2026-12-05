@@ -254,7 +254,7 @@ What the person sees on first start:
 1. A short message: "Here's how I understand you", with a summary.
 2. They reply "looks good", or tell the assistant what to change.
 3. The assistant lists their groups. They pick which ones to track and for which client.
-4. The assistant lists the people they chat with most ("Who's who"). They reply like `1 and 3 are team, 1 designer; 2 is a client`, or `skip`. Names in the persona without a number are matched to the phone's contacts a few minutes after linking.
+4. The assistant lists the people they chat with most ("Who's who"). They reply like `1 and 3 are team, 1 designer; 2 is a client`, or `skip`. Names in the persona without a number are matched to the phone's contacts when "who's who" runs: at this step, or whenever the person says `who's who`. Each match can be taken back with `undo`. They can also answer with names (`Ravi is my designer`), or `no` / `skip`; any other reply finishes setup with a hint to say "who's who" later.
 
 If there is no `persona.md` (or you wrote nothing after the `-->` line), the assistant asks them to describe themselves in their first message. Then it follows the same steps.
 
@@ -333,18 +333,18 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 
 ## Team, clients and roles by name
 
-You do not need to type phone numbers. The assistant learns the names saved in your phone's contacts, and the WhatsApp names people use. This happens by itself. Saved names arrive a few minutes after you link WhatsApp. Until then, "who's who" says: `I haven't seen any contact names yet — they arrive a few minutes after linking. Say "who's who" later.`
+You do not need to type phone numbers. The assistant learns the names saved in your phone's contacts, and the WhatsApp names people use. This happens by itself. Saved names arrive a few minutes after you link WhatsApp — WhatsApp sends them only when a device is first linked. If your assistant was linked before this update, re-link it once to get them (see "Saved contact names" in "Upgrade notes"). Until then, "who's who" says: `I haven't seen any contact names yet — they arrive a few minutes after linking. Say "who's who" later.`
 
 Send these in "Message yourself":
 
 - `Ravi and Suresh are my team`
-- `Ravi is my designer` (a role with no label counts as team; family words like `sister` or `amma` count as family)
+- `Ravi is my designer` (a role with no label counts as team; family words like `sister` or `amma` count as family; business roles like `supplier`, `vendor`, `partner`, `dealer`, `distributor`, `contractor`, `consultant` or `agency` count as other)
 - `Sharma is a client`
 - `Priya, Kiran and Anil are team`
 
 It answers with `Tagged:`, one line per person with their saved name and number, and `Say "undo" to take it back.` One message is one undo, even when it tags several people.
 
-**"Which Ravi?"** If a name matches more than one contact, it lists them (up to 5, best match first) and asks `Which Ravi?`. Reply with the number. If a name matches nobody, it says it could not find them in your contacts and asks for the number. It never makes up a number.
+**"Which Ravi?"** If a name matches more than one contact, it lists them (up to 5, best match first) and asks `Which Ravi?`. Reply with the number. If a name only matches the start of a saved name (`Ravi` and `Ravindra Kumar`), it asks `Did you mean Ravindra Kumar (…)?` instead of tagging; reply `yes`, or send the full name. If a name matches nobody, it says it could not find them in your contacts and asks for the number. It never makes up a number.
 
 **Who's who.** Say `who's who` to see the people you chatted with most in the last 30 days (up to 20), numbered. People you already tagged show their tag, like `— team, designer`. Reply like this:
 
@@ -352,7 +352,7 @@ It answers with `Tagged:`, one line per person with their saved name and number,
 1 and 3 are team, 1 designer, 3 SEO; 2 is a client; 4 family
 ```
 
-Or say `skip`. The list is also the last step of first-time setup, after the groups.
+Or say `skip`. After your first answer, the list's numbers stay yours for 30 minutes; after that, numbers mean the digest again. `3 is not a lead` is always about the digest. The list is also the last step of first-time setup, after the groups.
 
 **Where roles show.** Digests and answers name the person with their role, for example `Ravi (designer)`. "What did Ravi say" also finds his chat when WhatsApp hides his number.
 
@@ -468,6 +468,8 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose
 ```
 
 Then, on the phone, remove the old "Linked device" entry for the assistant (WhatsApp > Settings > Linked devices), and scan the new QR code from the logs. Only `auth/` is deleted: the database, profile and digests stay. Do the same for every person (`deployments/<name>/auth`, service `agent-<name>`).
+
+**Saved contact names (tagging people by name).** WhatsApp sends the names saved in your phone's contacts only when a device is first linked, not when it reconnects. An assistant linked before this update has never received them, so `Ravi is my designer` and "who's who" only know the WhatsApp names people chose for themselves. To get the saved names, re-link once — the same steps as above: stop the service, delete `deployments/<name>/auth`, start it again, remove the old "Linked device" entry on the phone, and scan the new QR code. Settings, people you tagged and chat history are kept. If you already re-linked for WhatsApp library 7 after installing this update, you don't need to do it again.
 
 ## Updating to a new version
 

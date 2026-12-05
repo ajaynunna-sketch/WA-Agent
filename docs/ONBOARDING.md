@@ -159,9 +159,9 @@ What to reply, for example:
 1 and 3 are team, 1 designer, 3 SEO; 2 is a client
 ```
 
-It answers with `Tagged:` and one line per person, then `Say "undo" to take it back.` Send `skip` if you would rather do it later.
+It answers with `Tagged:` and one line per person, then `Say "undo" to take it back.` and `You can keep tagging any time — say "who's who" or "Ravi is my designer".` Names work too (`Ravi is my designer`). Send `skip` (or `no`, `ok`, `later`) if you would rather do it later. Any other reply finishes setup with `No problem — you can say "who's who" any time to tag people.` Suppliers, vendors, partners, dealers, contractors, consultants and agencies are tagged `other`, not team.
 
-If the list says `I haven't seen any contact names yet — they arrive a few minutes after linking. Say "who's who" later.`, wait a few minutes and send `who's who`.
+If the list says `I haven't seen any contact names yet — they arrive a few minutes after linking. Say "who's who" later.`, wait a few minutes and send `who's who`. Saved contact names come only with a fresh link: an assistant linked before the contacts-by-name update must be re-linked once to get them (README, "Upgrade notes", "Saved contact names").
 
 **Step 4. Done.** The last message is:
 
