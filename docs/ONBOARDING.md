@@ -237,11 +237,15 @@ mkdir -p ~/WA-Agent-backups
 mv deployments/priya ~/WA-Agent-backups/priya
 ```
 
-3. Open `docker-compose.override.yml` in TextEdit. Delete the whole `agent-priya:` block (the line `  agent-priya:` and the indented lines under it, up to the next `agent-` line or the end of the file). Save. If Priya was the only person, you can instead move the whole file away:
+3. Open `docker-compose.override.yml` in TextEdit. Delete the whole `agent-priya:` block (the line `  agent-priya:` and the indented lines under it, up to the next `agent-` line or the end of the file). Save.
+
+   **If no other `agent-` blocks are left in `docker-compose.override.yml`, move the whole file to the backup folder instead.** A file with only `services:` stops Docker Compose working:
 
 ```bash
 mv docker-compose.override.yml ~/WA-Agent-backups/
 ```
+
+Until you add a new person with `new-person.sh` (which recreates the file), leave `-f docker-compose.override.yml` out of the commands.
 
 4. On the person's phone, open WhatsApp, then Settings, then Linked devices. Tap the assistant's entry and choose Log out.
 
@@ -249,7 +253,7 @@ mv docker-compose.override.yml ~/WA-Agent-backups/
 
 1. Do steps 1 to 4 above.
 2. Run `bash scripts/new-person.sh priya Asia/Kolkata` again. It makes a new folder and adds the `agent-priya` block back.
-3. Copy back only the old `.env` file, so the model and time settings are kept. Do not copy anything else (especially not `auth/`):
+3. Copy back only the old `.env` file, so the model settings are kept. The copied `.env` also keeps the old time zone (`TZ`), even if you gave a different one to `new-person.sh`. Do not copy anything else (especially not `auth/`):
 
 ```bash
 cp ~/WA-Agent-backups/priya/.env deployments/priya/.env

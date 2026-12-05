@@ -453,6 +453,7 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml -f docker-compose
 Network problems (Wi-Fi changes, the Mac going to sleep, a router restart) do not stop the agent. WhatsApp reports them as a "bad session" error (code 500), but the agent just reconnects, waiting up to a minute between tries. You do not need to re-link for them.
 - **The assistant's messages show "Waiting for this message" on your phone.** Your phone could not decrypt them. This happened with older versions of the agent on accounts WhatsApp has moved to its new "LID" addressing. Update the agent and re-link once, as described in "Upgrade notes" below.
 - **Exit code 1: a fatal error.** Read the last lines of the logs. A common cause is that the AI connector (llm-proxy) or Ollama is not running.
+- **`open ...: operation not permitted` in Terminal (Mac).** Terminal needs access to your files. Open System Settings, then Privacy & Security, then Full Disk Access, and turn on Terminal. Quit Terminal, open it again and repeat the command.
 
 ### Upgrade notes
 
