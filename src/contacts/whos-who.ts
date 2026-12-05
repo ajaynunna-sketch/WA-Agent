@@ -1,8 +1,9 @@
 // "Who's who": the people the owner chatted with most this month, numbered, so they can be tagged by number
 // ("1 and 3 are team, 1 designer, 3 SEO; 2 is a client"). Sent at the end of onboarding and on request.
-// The list is kept as a pending action for 24 hours, or until another pending question replaces it.
-import { commit, type CommandDeps } from '../commands/commands.js';
-import { clearPendingActions, insertPendingAction, latestPendingAction } from '../db/repo.js';
+// The list is kept as a pending action for 24 hours, or until another pending question replaces it; once an answer to
+// it has been applied, for 30 more minutes at most.
+import { commit, logUndoEntry, type CommandDeps, type UndoOp } from '../commands/commands.js';
+import { clearPendingActions, insertPendingAction, latestPendingAction, updatePendingAction } from '../db/repo.js';
 import type { Db } from '../db/schema.js';
 import type { ContactLabelT, Profile } from '../profile/profile.js';
 import { isPerson, tagPicks, type Pick } from './assign.js';
@@ -18,8 +19,10 @@ const HEADER = "Who's who — the people you chatted with most in the last 30 da
 export const WHO_UNREADABLE = `I couldn't read that. ${WHO_INSTRUCTION}`;
 const MAX_ENTRIES = 20;
 const LIST_TTL_MS = 24 * 3_600_000;
+/** After the first applied answer the list's numbers stay the owner's for this long, then go back to the digest. */
+const AFTER_ANSWER_TTL_MS = 30 * 60_000;
 
-interface PeopleList { kind: 'people_list'; entries: Candidate[] }
+interface PeopleList { kind: 'people_list'; entries: Candidate[]; appliedAt?: number }
 export interface WhoClause { numbers: number[]; label: ContactLabelT | null; role?: string }
 
 /** Words about digest items, never a person's role ("2 done", "3 urgent"). */
@@ -27,6 +30,8 @@ const ITEM_WORDS = new Set([
   'done', 'handled', 'finished', 'replied', 'closed', 'urgent', 'spam', 'important', 'ignore', 'ignored', 'pending',
   'show', 'open', 'details', 'detail', 'delete', 'remove', 'mute', 'muted', 'track', 'untrack',
 ]);
+/** "3 is not a lead", "2 isn't a client", "1 is no longer a client": about a digest item, never an answer to the list. */
+const NEGATION = new Set(['not', 'isn', 'aren', 'no', 'never', 'nahi', 'nope']);
 const SKIP = /^(?:skip|skip it|skip for now|skip this|later|not now|no thanks)$/i;
 const NUMBERS = /^#?\d{1,3}(?:\s+#?\d{1,3})*$/;
 
@@ -39,7 +44,7 @@ export const isSkip = (text: string): boolean => SKIP.test(text.trim().replace(/
  */
 function attemptedAssignment(text: string): boolean {
   const words = text.toLowerCase().match(/[\p{L}]+/gu) ?? [];
-  if (words.some((w) => ITEM_WORDS.has(w))) return false;
+  if (words.some((w) => ITEM_WORDS.has(w) || NEGATION.has(w))) return false;
   return words.some((w) => w === 'is' || w === 'are' || Object.hasOwn(LABEL_WORDS, w) || KNOWN_ROLES.has(w));
 }
 
@@ -89,12 +94,17 @@ export function parseWhoAnswer(text: string, max: number): WhoClause[] | null {
   return out;
 }
 
-/** The current people list, if one was shown in the last 24 hours and nothing has replaced it. */
-export function freshPeopleList(db: Db, now: number): { createdAt: number; entries: Candidate[] } | null {
+/**
+ * The current people list, if one was shown in the last 24 hours, nothing has replaced it and no answer to it was
+ * applied more than 30 minutes ago.
+ */
+export function freshPeopleList(db: Db, now: number): { id: number; createdAt: number; entries: Candidate[]; appliedAt?: number } | null {
   const row = latestPendingAction<Partial<PeopleList>>(db);
   if (!row || row.payload.kind !== 'people_list' || !Array.isArray(row.payload.entries)) return null;
   if (now - row.createdAt > LIST_TTL_MS) return null;
-  return { createdAt: row.createdAt, entries: row.payload.entries };
+  const { appliedAt } = row.payload;
+  if (typeof appliedAt === 'number' && now - appliedAt > AFTER_ANSWER_TTL_MS) return null;
+  return { id: row.id, createdAt: row.createdAt, entries: row.payload.entries, ...(typeof appliedAt === 'number' ? { appliedAt } : {}) };
 }
 
 const tagOf = (p: Profile, c: Candidate): string => {
@@ -102,11 +112,22 @@ const tagOf = (p: Profile, c: Candidate): string => {
   return x ? ` — ${[x.label, x.role].filter(Boolean).join(', ')}` : '';
 };
 
-/** Links persona people to contacts, then shows the numbered list (and stores it); `count` 0 when there is no one. */
+/**
+ * Links persona people to contacts (one undo entry), then shows the numbered list (and stores it); `count` 0 when
+ * there is no one.
+ */
 export function whosWho(deps: Deps): { text: string; count: number } {
   const { db, now } = deps;
-  const { profile, linked } = linkPeople(db, deps.getProfile(), now);
-  if (linked.length) commit(deps, profile);
+  const before = deps.getProfile();
+  const { profile, linked } = linkPeople(db, before, now);
+  if (linked.length) {
+    const ops: UndoOp[] = profile.people
+      .map((added, i) => ({ added, prev: before.people[i]! }))
+      .filter(({ added, prev }) => added !== prev)
+      .map(({ added, prev }) => ({ k: 'person', added, removed: [prev] }));
+    logUndoEntry(deps, now, { ops });
+    commit(deps, profile);
+  }
   const matched = linked.length ? `I matched: ${linked.map((l) => `${l.name} → ${candidateLine(l.to)}`).join(', ')}` : '';
   // A person with neither a name nor a number can't be told apart; one with no number or LID can't be tagged.
   const entries = topContacts(db, profile, now, MAX_ENTRIES * 2)
@@ -150,11 +171,16 @@ export function readWhoAnswer(deps: CommandDeps, text: string, now: number): { r
   }
   const picks: Pick[] = [...byNumber].map(([n, x]) => ({
     c: list.entries[n - 1]!,
-    // A role with no label: family for family words ("sister"), team for anything else.
+    // A role with no label: family for family words ("sister"), other for business roles ("supplier"), else team.
     label: x.label ?? roleLabel(x.role!),
     ...(x.role ? { role: x.role } : {}),
   }));
-  return { reply: tagPicks({ ...deps, now }, picks), tagged: true };
+  const reply = tagPicks({ ...deps, now }, picks);
+  // The list's numbers stay the owner's for a while after an answer ("2 is a client", then "3 is family"), not all day.
+  if (list.appliedAt === undefined) {
+    updatePendingAction(deps.db, list.id, { kind: 'people_list', entries: list.entries, appliedAt: now } satisfies PeopleList);
+  }
+  return { reply, tagged: true };
 }
 
 export function applyWhoAnswer(deps: CommandDeps, text: string, now: number): string | null {

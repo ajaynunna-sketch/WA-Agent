@@ -423,6 +423,10 @@ function latestJsonRow<T>(db: Db, table: 'pending_actions' | 'undo_log', since?:
 export const insertPendingAction = (db: Db, at: number, payload: unknown): number => insertJsonRow(db, 'pending_actions', at, payload);
 export const latestPendingAction = <T>(db: Db, since?: number): JsonRow<T> | undefined => latestJsonRow<T>(db, 'pending_actions', since);
 export function clearPendingActions(db: Db): void { db.prepare('DELETE FROM pending_actions').run(); }
+/** Replaces a pending action's payload, keeping its id and time. */
+export function updatePendingAction(db: Db, id: number, payload: unknown): void {
+  db.prepare('UPDATE pending_actions SET payload_json = ? WHERE id = ?').run(JSON.stringify(payload), id);
+}
 
 export const insertUndo = (db: Db, at: number, payload: unknown): number => insertJsonRow(db, 'undo_log', at, payload);
 export const latestUndo = <T>(db: Db, since?: number): JsonRow<T> | undefined => latestJsonRow<T>(db, 'undo_log', since);
@@ -547,6 +551,20 @@ export function listContactRows(db: Db): ContactRow[] {
   return rows.map((r) => ({
     id: r.id, phoneJid: r.phone_jid, lid: r.lid, savedName: r.saved_name, pushName: r.push_name, updatedAt: r.updated_at,
   }));
+}
+
+/**
+ * The ids each incoming (not fromMe) message since `since` (ms) is keyed by: its sender JID and its individual chat
+ * id, one row per (message, id). `key` is the message id, so a person known by several ids
+ * can count each message once.
+ */
+export function contactMessageKeys(db: Db, since: number): { key: string; id: string }[] {
+  const rows = db.prepare(
+    `SELECT id AS key, sender_jid AS id FROM messages WHERE from_me = 0 AND ts >= ? AND sender_jid NOT LIKE '%@g.us'
+     UNION
+     SELECT id AS key, chat_id AS id FROM messages WHERE from_me = 0 AND ts >= ? AND chat_id NOT LIKE '%@g.us'`,
+  ).all(since, since) as { key: string; id: string }[];
+  return rows.map((r) => ({ key: r.key, id: r.id }));
 }
 
 /** Incoming (not fromMe) message counts since `since` (ms), per sender JID and per individual chat id. Groups never appear as ids. */

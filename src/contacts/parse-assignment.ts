@@ -6,14 +6,27 @@ import type { ContactLabelT } from '../profile/profile.js';
 export interface AssignedPerson { name: string; role?: string }
 export interface Assignment { people: AssignedPerson[]; label: ContactLabelT | null }
 
-/** Role words that mean family; any other role word implies team. */
+/** Role words that mean family; business roles (BUSINESS_ROLES) mean other; any other role word implies team. */
 export const FAMILY_ROLES: ReadonlySet<string> = new Set([
   'brother', 'sister', 'wife', 'husband', 'mom', 'mother', 'dad', 'father', 'amma', 'nanna', 'appa', 'papa', 'mummy',
   'son', 'daughter', 'bhai', 'akka', 'anna', 'didi', 'chelli', 'thambi',
 ]);
 
-/** The label a role implies: family for family words ("my sister"), team for anything else ("my designer"). */
-export const roleLabel = (role: string): ContactLabelT => (FAMILY_ROLES.has(role.toLowerCase()) ? 'family' : 'team');
+/** Role words for people outside the business (not team): their messages are not the owner's own. */
+export const BUSINESS_ROLES: ReadonlySet<string> = new Set([
+  'supplier', 'vendor', 'partner', 'dealer', 'distributor', 'contractor', 'consultant', 'agency',
+]);
+
+/**
+ * The label a role implies: family for family words ("my sister"), other for business roles ("my supplier"), team for
+ * anything else ("my designer"). A role of several words is read by its last word ("site engineer", "steel supplier").
+ */
+export function roleLabel(role: string): ContactLabelT {
+  const r = role.toLowerCase().trim();
+  const last = r.split(/\s+/).at(-1) ?? r;
+  if (FAMILY_ROLES.has(r)) return 'family';
+  return BUSINESS_ROLES.has(r) || BUSINESS_ROLES.has(last) ? 'other' : 'team';
+}
 
 export const LABEL_WORDS: Readonly<Record<string, ContactLabelT>> = {
   client: 'client', clients: 'client', customer: 'client', customers: 'client',
@@ -37,8 +50,7 @@ const NOT_ROLE = new Set([
 /** Roles read after "a"/"an" ("Ravi is a designer"); after "my"/"our" any role word not in NOT_ROLE is read. */
 export const KNOWN_ROLES: ReadonlySet<string> = new Set([
   'designer', 'developer', 'seo', 'accountant', 'manager', 'assistant', 'editor', 'writer', 'photographer', 'driver',
-  'cook', 'chef', 'cashier', 'supplier', 'vendor', 'partner', 'intern', 'staff', 'doctor', 'receptionist', 'nurse',
-  ...FAMILY_ROLES,
+  'cook', 'chef', 'cashier', 'intern', 'staff', 'doctor', 'receptionist', 'nurse', ...BUSINESS_ROLES, ...FAMILY_ROLES,
 ]);
 /** Words after "&" / "and" that belong to a firm's name ("Sharma & Sons", "Sharma and co"). */
 const FIRM = String.raw`(?:co|sons|company|brothers|bros|associates|enterprises|traders)\b`;

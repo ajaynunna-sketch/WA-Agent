@@ -1016,6 +1016,47 @@ describe('assigning people by name', () => {
     expect(s.profile.people.map((p) => p.name)).toEqual(['Sharma & Sons']);
   });
 
+  it('"Ravi is my designer" with a matching contact is tagged with no intent match or LLM call', async () => {
+    const s = setup();
+    contacts(s);
+    const intents = stubIntents({});
+    s.deps.intents = intents;
+    const r = await s.say('Ravi is my designer');
+    expect(r).toContain('• Ravi Kumar (+911) — team, designer');
+    expect(intents.asked).toEqual([]);
+    expect(s.llm.calls).toHaveLength(0);
+    expect(s.profile.people).toEqual([{ name: 'Ravi Kumar', phone: '+911', lid: '55@lid', label: 'team', role: 'designer' }]);
+  });
+
+  it('"Ravi is my designer" with no matching contact keeps the intent path', async () => {
+    const s = setup();
+    upsertContacts(s.db, [{ id: '931@s.whatsapp.net', phoneJid: '931@s.whatsapp.net', lid: null, savedName: 'Ravindra Kumar', pushName: null }], NOW);
+    const intents = stubIntents({});
+    s.deps.intents = intents;
+    s.llm.queueJson({ kind: 'help' });
+    expect(await s.say('Ravi is my designer')).toBe(HELP_TEXT);
+    expect(intents.asked).toEqual(['Ravi is my designer']);
+    expect(understood(s.llm)).toBe(true);
+    expect(s.profile.people).toEqual([]);
+
+    const none = setup();
+    const noIntents = stubIntents({});
+    none.deps.intents = noIntents;
+    none.llm.queueJson({ kind: 'help' });
+    expect(await none.say('Ravi is my designer')).toBe(HELP_TEXT);
+    expect(noIntents.asked).toEqual(['Ravi is my designer']);
+  });
+
+  it('"Did you mean Ravindra Kumar?" is answered with yes', async () => {
+    const s = setup();
+    upsertContacts(s.db, [{ id: '931@s.whatsapp.net', phoneJid: '931@s.whatsapp.net', lid: null, savedName: 'Ravindra Kumar', pushName: null }], NOW);
+    s.deps.intents = stubIntents({ 'Ravi is my designer': ['tag', 'act'] });
+    expect(await s.say('Ravi is my designer')).toMatch(/^Did you mean Ravindra Kumar \(\+931\)\?/);
+    expect(s.profile.people).toEqual([]);
+    expect(await s.say('yes')).toContain('• Ravindra Kumar (+931) — team, designer');
+    expect(s.profile.people).toEqual([{ name: 'Ravindra Kumar', phone: '+931', label: 'team', role: 'designer' }]);
+  });
+
   it('answering "2" to "Which Ravi?" tags that contact', async () => {
     const s = setup();
     upsertContacts(s.db, [
@@ -1114,6 +1155,34 @@ describe("who's who", () => {
     expect(q).not.toContain('Reply like');
     expect(s.llm.calls.some((c) => c.system.includes("route a business owner's question"))).toBe(true);
     expect(s.profile.people).toEqual([]);
+  });
+
+  it('"N is not a …" goes to the digest items while the list is current', async () => {
+    const without = setup();
+    without.llm.queueJson({ kind: 'items', items: [2], verb: 'label', label: 'other' });
+    const expected = await without.say('2 is not a lead');
+
+    const s = setup();
+    contacts(s);
+    s.tick(1000);
+    await s.say("who's who");
+    s.llm.queueJson({ kind: 'items', items: [2], verb: 'label', label: 'other' });
+    const r = await s.say('2 is not a lead');
+    expect(r).toBe(expected);
+    expect(r).not.toContain('Reply like');
+    expect(s.item(s.b.id).kind).toBe(without.item(without.b.id).kind);
+    expect(s.profile.people).toEqual([]);
+  });
+
+  it('after an answer, numbers go to the digest again once 30 minutes have passed', async () => {
+    const s = setup();
+    contacts(s);
+    s.tick(1000);
+    await s.say("who's who");
+    expect(await s.say('2 is a client')).toContain('• Suresh (+913) — client');
+    s.tick(31 * 60_000);
+    expect(await s.say('2 is a lead')).toContain('invoice pending');
+    expect(s.profile.people).toEqual([{ name: 'Suresh', phone: '+913', label: 'client' }]);
   });
 
   it('a number past the end of the list gets "The list goes from 1 to N"', async () => {

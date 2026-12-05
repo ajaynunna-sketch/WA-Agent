@@ -1,6 +1,6 @@
 // The conversation layer: turns any owner message in the self-chat into one action.
-// Order: pending clarification → shortcut (no LLM) → missed-call questions → intent match (local
-// embeddings) → understand (one small LLM call) → dispatch.
+// Order: pending clarification → shortcut (no LLM) → missed-call questions → plain "Ravi is my designer" naming
+// saved contacts → intent match (local embeddings) → understand (one small LLM call) → dispatch.
 import type { Db } from '../db/schema.js';
 import { detectCallQuestion, missedCallsReply } from './calls.js';
 import type { NormalizedMessage } from '../types.js';
@@ -21,7 +21,8 @@ import type { OwnerAction } from './types.js';
 import type { IntentMatch, IntentMatcher } from './intents.js';
 import { INTENT_BANK, type IntentId } from './intent-bank.js';
 import { andList, namedNumbers, newDigestTimes, paramSummary, parseDigestTimes, toAction } from './intent-params.js';
-import { assignPeople, parseAssignment, tagContact } from '../contacts/assign.js';
+import { assignPeople, parseAssignment, tagContact, type Assignment } from '../contacts/assign.js';
+import { rankContacts } from '../contacts/match.js';
 import { WHO_SKIPPED, applyWhoAnswer, freshPeopleList, isSkip, showWhosWho } from '../contacts/whos-who.js';
 
 export type { OwnerAction } from './types.js';
@@ -436,6 +437,17 @@ async function intentAction(turn: Turn, m: IntentMatch | null): Promise<string |
   return reply;
 }
 
+/**
+ * The words read plainly as an assignment ("Ravi is my designer") whose every name has a contact matching by whole
+ * words or exactly; null otherwise (then the usual intent → understand path decides).
+ */
+function plainAssignment(db: Db, text: string, now: number): Assignment | null {
+  const a = parseAssignment(text);
+  if (!a || a.people.length === 0) return null;
+  const found = (name: string): boolean => rankContacts(db, name, now).some((x) => x.score >= 2 && (x.c.phone || x.c.lid));
+  return a.people.every((p) => found(p.name)) ? a : null;
+}
+
 async function respond(turn: Turn, pending: Clarification | null, forced?: Shortcut): Promise<string> {
   const { deps, now, text } = turn;
   const sc = forced ?? matchShortcut(text, {
@@ -515,6 +527,15 @@ async function respond(turn: Turn, pending: Clarification | null, forced?: Short
     lapseCheck();
     const reply = missedCallsReply(deps.db, profile, now, calls);
     await learnDeclined(turn, 'missed_calls');
+    return reply;
+  }
+
+  // 3b. "Ravi is my designer" where every name matches a saved contact by whole words: tagged with no model call.
+  const named = plainAssignment(deps.db, text, now);
+  if (named) {
+    lapseCheck();
+    const reply = await runAction(turn, { t: 'assign', ...named });
+    await learnDeclined(turn, 'tag');
     return reply;
   }
 

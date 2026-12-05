@@ -1,12 +1,13 @@
 // "Ravi and Suresh are my team": each name is resolved against the saved contacts and tagged with that
 // contact's own phone and/or LID (never an invented number). A name that matches several contacts is asked
-// about ("Which Ravi?"); one that matches none asks for the number.
+// about ("Which Ravi?"), and so is one that matches only by word starts ("Ravi" → "Ravindra Kumar": "Did you mean
+// …?"); one that matches none asks for the number.
 import { commit, logUndoEntry, type CommandDeps, type UndoOp } from '../commands/commands.js';
 import { askClarification, type ClarifyOption } from '../conversation/clarify.js';
 import { LABEL_Q, NAME_Q, PHONE_Q, andList } from '../conversation/intent-params.js';
 import type { OwnerAction } from '../conversation/types.js';
 import type { ContactLabelT, Profile } from '../profile/profile.js';
-import { candidateLine, findContacts, normName, type Candidate } from './match.js';
+import { candidateLine, normName, rankContacts, type Candidate } from './match.js';
 import { roleLabel, type Assignment } from './parse-assignment.js';
 
 export { parseAssignment, roleLabel, type Assignment } from './parse-assignment.js';
@@ -84,11 +85,13 @@ export function assignPeople(deps: Deps, a: Assignment): string {
   for (const p of labelled) {
     const label = p.label!;
     const asPick = (c: Candidate): Pick => ({ c, label, ...(p.role ? { role: p.role } : {}) });
-    const cands = findContacts(deps.db, p.name, deps.now, MAX_OPTIONS).filter((c) => c.phone || c.lid);
+    const ranked = rankContacts(deps.db, p.name, deps.now, MAX_OPTIONS).filter((x) => x.c.phone || x.c.lid);
+    const cands = ranked.map((x) => x.c);
     const q = normName(p.name);
     // Only a saved name counts as exact, and only for a full name: "Ravi" with several matches is always asked.
     const exact = q.includes(' ') ? cands.filter((c) => c.savedName && normName(c.savedName) === q) : [];
-    const one = cands.length === 1 ? cands[0] : exact.length === 1 ? exact[0] : undefined;
+    // A lone match by word starts only ("Ravi" → "Ravindra Kumar") is asked about, never picked.
+    const one = ranked.length === 1 && ranked[0]!.score >= 2 ? cands[0] : exact.length === 1 ? exact[0] : undefined;
     if (one) { if (!picks.some((x) => keyOf(x.c) === keyOf(one))) picks.push(asPick(one)); }
     else if (cands.length) ambiguous.push({ name: p.name, picks: cands.map(asPick) });
     else unknown.push(p.name);
@@ -99,14 +102,21 @@ export function assignPeople(deps: Deps, a: Assignment): string {
   if (unknown.length) parts.push(`I couldn't find ${andList(unknown)} in your contacts. ${PHONE_Q}`);
   const [first, ...rest] = ambiguous;
   if (rest.length) {
-    parts.push(`${andList(rest.map((r) => r.name))} ${rest.length === 1 ? 'matches' : 'match'} more than one contact too — after this, send the full name as saved in your phone.`);
+    parts.push(`I'm not sure which contact ${andList(rest.map((r) => r.name))} ${rest.length === 1 ? 'is' : 'are'} either — after this, send the full name as saved in your phone.`);
   }
   if (first) {
     const options: ClarifyOption[] = first.picks.map(({ c, label, role }) => ({
       label: candidateLine(c),
       action: { t: 'tag_contact', name: c.name, phone: c.phone, lid: c.lid, label, ...(role ? { role } : {}) },
     }));
-    parts.push(askClarification(deps.db, deps.now, `Which ${first.name}?`, options, MAX_OPTIONS));
+    const [only] = first.picks;
+    if (first.picks.length === 1 && only) {
+      const question = `Did you mean ${candidateLine(only.c)}?`;
+      askClarification(deps.db, deps.now, question, options, 1);
+      parts.push(`${question} Reply "yes" to tag them, or send the full name as saved in your phone.`);
+    } else {
+      parts.push(askClarification(deps.db, deps.now, `Which ${first.name}?`, options, MAX_OPTIONS));
+    }
   }
   return parts.join('\n\n');
 }

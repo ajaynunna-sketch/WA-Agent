@@ -70,6 +70,16 @@ describe('parseAssignment', () => {
     expect(parseAssignment('Ravi is a designer')).toEqual({ people: [{ name: 'Ravi', role: 'designer' }], label: 'team' });
     expect(parseAssignment('put Ravi in the team')).toEqual({ people: [{ name: 'Ravi' }], label: 'team' });
   });
+  it('business roles are labelled other, staff roles team, family words family', () => {
+    for (const r of ['supplier', 'vendor', 'partner', 'dealer', 'distributor', 'contractor', 'consultant', 'agency']) {
+      expect(parseAssignment(`Ravi is my ${r}`), r).toEqual({ people: [{ name: 'Ravi', role: r }], label: 'other' });
+    }
+    expect(parseAssignment('Gupta is a supplier')).toEqual({ people: [{ name: 'Gupta', role: 'supplier' }], label: 'other' });
+    for (const r of ['designer', 'accountant', 'driver', 'receptionist']) {
+      expect(parseAssignment(`Ravi is my ${r}`)?.label, r).toBe('team');
+    }
+    expect(parseAssignment('Lakshmi is my akka')?.label).toBe('family');
+  });
   it('questions and numbered items are not assignments', () => {
     expect(parseAssignment('is anyone asking for an appointment')).toBeNull();
     expect(parseAssignment('2 is a lead')).toBeNull();
@@ -162,6 +172,23 @@ describe('assignPeople', () => {
     expect(r).toContain('Which Ravi?');
     expect(r).toContain('Priya');
     expect(pendingClarification(s.db, NOW)?.question).toBe('Which Ravi?');
+  });
+
+  it('a word-start match alone is asked about, never tagged ("Ravi" vs "Ravindra Kumar")', async () => {
+    const s = setup([c({ id: jid('931'), phoneJid: jid('931'), savedName: 'Ravindra Kumar' })]);
+    const r = assignPeople(s.deps, { people: [{ name: 'Ravi', role: 'designer' }], label: 'team' });
+    expect(r).toMatch(/^Did you mean Ravindra Kumar \(\+931\)\?/);
+    expect(s.profile.people).toEqual([]);
+    const pending = pendingClarification(s.db, NOW);
+    expect(pending?.options.map((o) => o.action)).toEqual([
+      { t: 'tag_contact', name: 'Ravindra Kumar', phone: '+931', lid: null, label: 'team', role: 'designer' },
+    ]);
+  });
+
+  it('a whole-word match among word-start ones still asks which', () => {
+    const s = setup([RAVI_K, c({ id: jid('931'), phoneJid: jid('931'), savedName: 'Ravindra Shah' })]);
+    expect(assignPeople(s.deps, { people: [{ name: 'Ravi' }], label: 'team' })).toMatch(/^Which Ravi\?/);
+    expect(s.profile.people).toEqual([]);
   });
 
   it('unknown name asks for the number', () => {

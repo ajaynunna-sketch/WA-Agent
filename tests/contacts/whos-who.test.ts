@@ -123,6 +123,16 @@ describe('showWhosWho', () => {
     expect(r).toContain('1. Sharma Clinic (+91 90000 00001) — client');
   });
 
+  it('linking persona people is one undo entry', async () => {
+    const s = setup({ people: [{ name: 'Sharma', phone: '', label: 'client' }, { name: 'Gupta', phone: '', label: 'client' }] });
+    s.people(['919000000001', 'Sharma Clinic'], ['919000000002', 'Gupta Sweets']);
+    showWhosWho(s.deps);
+    expect(s.profile.people.map((p) => p.phone)).toEqual(['+919000000001', '+919000000002']);
+    expect(await executeCommand(s.deps, { type: 'undo' }, NOW + 1000)).toBe('Undone.');
+    expect(s.profile.people.map((p) => [p.name, p.phone]).sort()).toEqual([['Gupta', ''], ['Sharma', '']]);
+    expect(await executeCommand(s.deps, { type: 'undo' }, NOW + 2000)).toBe('Nothing to undo.');
+  });
+
   it('empty contacts skips who\'s who', () => {
     const s = setup();
     expect(showWhosWho(s.deps)).toBe(NO_CONTACTS);
@@ -154,6 +164,32 @@ describe('applyWhoAnswer', () => {
     showWhosWho(s.deps);
     applyWhoAnswer(s.deps, '1 designer, 2 sister', NOW);
     expect(s.profile.people.map((p) => [p.name, p.label, p.role])).toEqual([['Ravi', 'team', 'designer'], ['Lakshmi', 'family', 'sister']]);
+  });
+
+  it('business roles are labelled other ("2 supplier")', () => {
+    const s = setup();
+    s.people(['1', 'Ravi'], ['2', 'Gupta']);
+    showWhosWho(s.deps);
+    expect(applyWhoAnswer(s.deps, '1 designer, 2 supplier', NOW)).toContain('• Gupta (+2) — other, supplier');
+    expect(s.profile.people.map((p) => [p.name, p.label, p.role])).toEqual([['Ravi', 'team', 'designer'], ['Gupta', 'other', 'supplier']]);
+  });
+
+  it('"N is not a …" is left to the digest-item path', () => {
+    const s = setup();
+    s.people(['1', 'Ravi'], ['2', 'Sharma'], ['3', 'Suresh']);
+    showWhosWho(s.deps);
+    for (const t of ['3 is not a lead', "2 isn't a client", '1 is no longer a client']) expect(applyWhoAnswer(s.deps, t, NOW), t).toBeNull();
+  });
+
+  it('once an answer is applied, the list stays for 30 more minutes only', () => {
+    const s = setup();
+    s.people(['1', 'Ravi'], ['2', 'Sharma'], ['3', 'Suresh']);
+    showWhosWho(s.deps);
+    expect(applyWhoAnswer(s.deps, '1 is a client', NOW + HOUR)).toContain('Ravi');
+    expect(applyWhoAnswer(s.deps, '2 is a client', NOW + HOUR + 20 * 60_000)).toContain('Sharma');
+    // The 30 minutes run from the first answer, not the latest.
+    expect(applyWhoAnswer(s.deps, '3 is a client', NOW + HOUR + 31 * 60_000)).toBeNull();
+    expect(s.profile.people.map((p) => p.name)).toEqual(['Ravi', 'Sharma']);
   });
 
   it('is null with no fresh list or no assignment', () => {

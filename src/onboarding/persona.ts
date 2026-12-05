@@ -6,7 +6,8 @@ import { z } from 'zod';
 import type { LlmClient } from '../types.js';
 import { addRule, saveProfile, type Profile } from '../profile/profile.js';
 import { clearPendingActions, recordSentByAgent } from '../db/repo.js';
-import { WHO_UNREADABLE, freshPeopleList, isSkip, readWhoAnswer, whosWho } from '../contacts/whos-who.js';
+import { freshPeopleList, isSkip, readWhoAnswer, whosWho } from '../contacts/whos-who.js';
+import { assignPeople, parseAssignment } from '../contacts/assign.js';
 import { LlmFormatError } from '../llm/client.js';
 import { buildOnboardingPrompt, buildPersonaPrompt, type PersonaPart } from '../llm/prompts.js';
 import { commit as commitProfile, logUndoEntry, type CommandDeps, type UndoOp } from '../commands/commands.js';
@@ -17,6 +18,17 @@ import {
 
 export const ASK_PERSONA = "Tell me about yourself and how you use WhatsApp — your work, your clients, what's urgent for you, what you'd like me to ignore. Write as much as you like.";
 export const PERSONA_DONE = 'All set. I\'m in trial mode — just talk to me normally, and say "help" any time.';
+/** Added after people were tagged at the people step. */
+export const KEEP_TAGGING = 'You can keep tagging any time — say "who\'s who" or "Ravi is my designer".';
+/** Sent when the reply at the people step can't be read: setup finishes anyway. */
+export const PEOPLE_LATER = 'No problem — you can say "who\'s who" any time to tag people.';
+/** Whole replies that pass on the people step ("no", "ok", "that's all", "nahi"). */
+const PEOPLE_SKIP = new Set([
+  'skip', 'skip it', 'skip for now', 'skip this', 'no', 'none', 'nope', 'nothing', 'ok', 'okay', 'done', 'thats all',
+  'later', 'not now', 'no thanks', 'nahi', 'vaddu', 'venda',
+]);
+const isPeopleSkip = (t: string): boolean =>
+  PEOPLE_SKIP.has(t.toLowerCase().replace(/[‘’']/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim());
 export const PERSONA_MODEL_DOWN = "My AI model isn't reachable right now — send that again in a minute.";
 const START_MODEL_DOWN = "My AI model isn't reachable right now, so I can't set things up yet — send me any message in a minute and I'll carry on.";
 const GROUP_QUESTION = 'Which groups should I track (up to 15), and for which client? e.g. "3 Sharma website, 5 Gupta SEO" — or "skip"';
@@ -336,20 +348,26 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
     return 'continue';
   }
 
+  /**
+   * The reply to the who's who list: numbers ("1 is team"), names ("Ravi is my designer") or a pass ("no", "ok").
+   * Anything else finishes setup too, with a line on how to tag people later — the step never loops.
+   */
   async function answerPeople(answer: string): Promise<'continue' | 'done'> {
-    if (isSkip(answer)) {
-      clearPendingActions(db);
-      return finish();
-    }
     const at = now();
     if (!freshPeopleList(db, at)) return askPeople();
     const r = readWhoAnswer(cmdDeps(), answer, at);
-    if (!r?.tagged) {
-      await send(r?.reply ?? WHO_UNREADABLE);
-      return 'continue';
+    if (r?.tagged) {
+      await send(`${r.reply}\n\n${KEEP_TAGGING}`);
+      return finish();
     }
-    await send(r.reply);
-    return finish();
+    const named = r ? null : parseAssignment(answer);
+    if (named) {
+      await send(`${assignPeople(cmdDeps(), named)}\n\n${KEEP_TAGGING}`);
+      return finish();
+    }
+    clearPendingActions(db);
+    if (isPeopleSkip(answer)) return finish();
+    return finish(PEOPLE_LATER);
   }
 
   async function askGroups(prefix = ''): Promise<'continue' | 'done'> {

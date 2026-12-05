@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { upsertContacts, upsertMessage } from '../../src/db/repo.js';
-import { candidateLine, findContacts, linkPeople, topContacts } from '../../src/contacts/match.js';
+import { candidateLine, findContacts, linkPeople, rankContacts, topContacts } from '../../src/contacts/match.js';
 import { ProfileSchema } from '../../src/profile/profile.js';
 import type { ContactInfo, NormalizedMessage } from '../../src/types.js';
 
@@ -66,6 +66,25 @@ describe('findContacts', () => {
   it('limits results', () => {
     expect(findContacts(three(), 'ravi', NOW, 2)).toHaveLength(2);
   });
+  it('an inner substring is never a match ("Ravi" is not "Gravity Builders")', () => {
+    const db = dbWith(c({ id: jid('1'), savedName: 'Gravity Builders' }), c({ id: jid('2'), pushName: 'Bravia TVs' }));
+    expect(findContacts(db, 'Ravi', NOW)).toEqual([]);
+  });
+  it('tiers: whole words are 2, word starts are 1', () => {
+    const db = dbWith(
+      c({ id: jid('1'), savedName: 'Ravi Kumar' }), c({ id: jid('2'), savedName: 'Ravindra Kumar' }), c({ id: jid('3'), savedName: 'Kumar' }),
+    );
+    expect(rankContacts(db, 'Ravi', NOW).map((x) => [x.c.name, x.score])).toEqual([['Ravi Kumar', 2], ['Ravindra Kumar', 1]]);
+    expect(rankContacts(db, 'ravikumar', NOW).map((x) => [x.c.name, x.score])).toEqual([['Ravi Kumar', 1]]);
+    expect(rankContacts(db, 'ravi kumar', NOW).map((x) => [x.c.name, x.score])).toEqual([['Ravi Kumar', 3], ['Ravindra Kumar', 1]]);
+    expect(rankContacts(db, 'umar', NOW)).toEqual([]);
+  });
+  it('a LID-keyed DM message counts once for its person', () => {
+    const db = dbWith(c({ id: jid('911'), phoneJid: jid('911'), lid: '55@lid', savedName: 'Ravi' }));
+    upsertMessage(db, { ...msg('55@lid'), senderJid: jid('911') });
+    expect(findContacts(db, 'ravi', NOW)[0].activity).toBe(1);
+    expect(topContacts(db, ProfileSchema.parse({}), NOW)[0].activity).toBe(1);
+  });
 });
 
 describe('candidateLine', () => {
@@ -119,6 +138,11 @@ describe('linkPeople', () => {
   });
   it('a push name is not an exact match', () => {
     const db = dbWith(c({ id: jid('1'), pushName: 'Ravi' }), c({ id: jid('2'), savedName: 'Ravi Kumar' }));
+    const { linked } = linkPeople(db, ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '', label: 'team' }] }), NOW);
+    expect(linked).toEqual([]);
+  });
+  it('a word-start match alone is not linked', () => {
+    const db = dbWith(c({ id: jid('1'), savedName: 'Ravindra Kumar' }));
     const { linked } = linkPeople(db, ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '', label: 'team' }] }), NOW);
     expect(linked).toEqual([]);
   });

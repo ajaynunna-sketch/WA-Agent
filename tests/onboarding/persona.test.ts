@@ -8,7 +8,7 @@ import { getChat, isSentByAgent, upsertContacts, upsertMessage } from '../../src
 import { NO_CONTACTS, WHO_INSTRUCTION } from '../../src/contacts/whos-who.js';
 import { PRIVACY_LINE, QUESTIONS, createInterview } from '../../src/onboarding/interview.js';
 import {
-  ASK_PERSONA, PERSONA_DONE, PERSONA_MAX, PERSONA_MODEL_DOWN, PERSONA_TOO_LONG, createPersonaOnboarding, isLooksGood, mergePersona, readPersonaFile,
+  ASK_PERSONA, KEEP_TAGGING, PEOPLE_LATER, PERSONA_DONE, PERSONA_MAX, PERSONA_MODEL_DOWN, PERSONA_TOO_LONG, createPersonaOnboarding, isLooksGood, mergePersona, readPersonaFile,
 } from '../../src/onboarding/persona.js';
 import { executeCommand } from '../../src/commands/commands.js';
 import { createRouter } from '../../src/wa/router.js';
@@ -209,20 +209,58 @@ describe('persona onboarding', () => {
       { name: 'Sharma Clinic', phone: '+912', label: 'client' },
     ]);
     expect(s.wa.sent.at(-2)).toContain('• Ravi Kumar (+911) — team, designer');
+    expect(s.wa.sent.at(-2)).toContain(KEEP_TAGGING);
+    expect(KEEP_TAGGING).toBe('You can keep tagging any time — say "who\'s who" or "Ravi is my designer".');
     expect(s.wa.sent.at(-1)).toBe(PERSONA_DONE);
     expect(s.profile.onboarding).toBe('done');
     expect(s.profile.personaStage).toBe('done');
   });
 
-  it('a reply that is not an answer asks again; "skip" at the people step finishes', async () => {
+  it('an unreadable reply at the people step finishes setup with a plain line', async () => {
     const s = setup({ personaStage: 'groups' });
     s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
     addContacts(s.db);
     await s.flow.onAnswer('skip');
-    expect(await s.flow.onAnswer('hmm not sure')).toBe('continue');
-    expect(s.wa.sent.at(-1)).toContain(WHO_INSTRUCTION);
-    expect(await s.flow.onAnswer('Skip')).toBe('done');
+    expect(await s.flow.onAnswer('hmm not sure')).toBe('done');
+    expect(s.wa.sent.slice(-2)).toEqual([PEOPLE_LATER, PERSONA_DONE]);
+    expect(PEOPLE_LATER).toBe('No problem — you can say "who\'s who" any time to tag people.');
     expect(s.profile.people).toEqual([]);
+    expect(s.profile.onboarding).toBe('done');
+    expect(s.llm.calls).toHaveLength(0);
+  });
+
+  it('a number-led reply it cannot read finishes setup too', async () => {
+    const s = setup({ personaStage: 'groups' });
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    addContacts(s.db);
+    await s.flow.onAnswer('skip');
+    expect(await s.flow.onAnswer('2 is a liar')).toBe('done');
+    expect(s.wa.sent.slice(-2)).toEqual([PEOPLE_LATER, PERSONA_DONE]);
+  });
+
+  it('short negatives and acknowledgements at the people step skip it', async () => {
+    for (const t of ['skip', 'Skip', 'no', 'None', 'nope', 'nothing', 'ok', 'Okay.', 'done', "That's all!", 'thats all', 'later', 'not now', 'no thanks', 'nahi', 'vaddu', 'Venda']) {
+      const s = setup({ personaStage: 'groups' });
+      s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+      addContacts(s.db);
+      await s.flow.onAnswer('skip');
+      expect(await s.flow.onAnswer(t), t).toBe('done');
+      expect(s.wa.sent.at(-1), t).toBe(PERSONA_DONE);
+      expect(s.wa.sent.at(-2), t).toContain("Who's who");
+      expect(s.profile.people, t).toEqual([]);
+      expect(s.llm.calls, t).toHaveLength(0);
+    }
+  });
+
+  it('names at the people step are tagged from the contacts ("Ravi is my designer")', async () => {
+    const s = setup({ personaStage: 'groups' });
+    s.wa.groups = [{ id: 'a@g.us', name: 'Alpha' }];
+    addContacts(s.db);
+    await s.flow.onAnswer('skip');
+    expect(await s.flow.onAnswer('Ravi is my designer')).toBe('done');
+    expect(s.profile.people).toEqual([{ name: 'Ravi Kumar', phone: '+911', label: 'team', role: 'designer' }]);
+    expect(s.wa.sent.at(-2)).toContain('• Ravi Kumar (+911) — team, designer');
+    expect(s.wa.sent.at(-2)).toContain(KEEP_TAGGING);
     expect(s.wa.sent.at(-1)).toBe(PERSONA_DONE);
     expect(s.llm.calls).toHaveLength(0);
   });
