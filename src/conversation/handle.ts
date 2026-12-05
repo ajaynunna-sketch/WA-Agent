@@ -229,14 +229,15 @@ async function settingAction(turn: Turn, text: string): Promise<string> {
 
 /**
  * A tag with no phone number names people: they are resolved against the saved contacts (in src/contacts, which
- * commands.ts can't import). The owner's own words are read first; the model's name is the fallback.
+ * commands.ts can't import). The owner's own words are read first; the model's name, kept whole, is the fallback.
  */
 function runCommand(turn: Turn, cmd: Command, text: string): Promise<string> {
   const { deps } = turn;
   if (cmd.type !== 'tag' || /\d/.test(cmd.phone)) return executeCommand(deps, cmd, turn.now);
   const parsed = parseAssignment(text);
   const role = cmd.role?.trim();
-  const people = parsed?.people ?? cmd.name.split(/\s*(?:,|&|\band\b)\s*/i).filter(Boolean).map((name) => (role ? { name, role } : { name }));
+  const name = cmd.name.trim();
+  const people = parsed?.people ?? (name ? [role ? { name, role } : { name }] : []);
   return Promise.resolve(assignPeople({ ...deps, now: turn.now }, { people, label: parsed ? parsed.label : cmd.label }));
 }
 

@@ -26,11 +26,24 @@ const NOT_NAME = new Set([
   'everybody', 'anybody', 'somebody', 'nobody', 'all', 'both', 'these', 'those', 'i', 'me', 'you', 'we', 'us', 'my', 'our',
   'his', 'her', 'him', 'them', 'one', 'contact', 'number', 'tag', 'save', 'mark', 'label', 'the', 'a', 'an', 'is', 'are',
 ]);
-/** Words that are not a role ("Ravi is a good one"). */
+/** Words that are not a role ("Ravi is a good one", "Ravi is my priority", "does the payments late"). */
 const NOT_ROLE = new Set([
   'one', 'person', 'guy', 'contact', 'number', 'good', 'bad', 'new', 'same', 'only', 'just', 'fine', 'ok', 'okay', 'not',
   'no', 'very', 'really', 'and', 'or', 'but', 'is', 'are', 'the', 'who', 'that',
+  'priority', 'pain', 'problem', 'headache', 'favourite', 'favorite', 'best', 'worst', 'liar', 'enemy',
+  'late', 'early', 'always', 'never', 'sometimes', 'well', 'badly', 'daily', 'today', 'tomorrow', 'yesterday', 'properly',
+  'wrong', 'slowly', 'quickly', 'group',
 ]);
+/** Roles read after "a"/"an" ("Ravi is a designer"); after "my"/"our" any role word not in NOT_ROLE is read. */
+const KNOWN_ROLES = new Set([
+  'designer', 'developer', 'seo', 'accountant', 'manager', 'assistant', 'editor', 'writer', 'photographer', 'driver',
+  'cook', 'chef', 'cashier', 'supplier', 'vendor', 'partner', 'intern', 'staff', 'doctor', 'receptionist', 'nurse',
+  ...FAMILY_ROLES,
+]);
+/** Words after "&" / "and" that belong to a firm's name ("Sharma & Sons", "Sharma and co"). */
+const FIRM = String.raw`(?:co|sons|company|brothers|bros|associates|enterprises|traders)\b`;
+/** "now", "too", "from today": said after the role, not part of it. */
+const TRAILING = /\s+(?:now|too|also|again|only|anymore|from now(?: on)?|from today(?: onwards?)?)$/i;
 const QUESTION = /^\s*(?:what|what's|whats|who|whom|whose|when|where|why|how|which|is|are|was|were|do|does|did|has|have|had|can|could|will|would|should|any|anyone)\b/i;
 const FILLER = /^(?:(?:ok|okay|so|also|and|fyi|btw|note|please|pls|just|hey|hi)\s+)+/i;
 const WORD = /^[\p{L}][\p{L}'’&/-]*$/u;
@@ -39,20 +52,20 @@ const SEPARATORS = /\s*;\s*|\s*\.\s+|\s*,\s*and\s+|\s+and\s+|\s*\n+\s*/gi;
 interface Entry { name: string; role?: string; label: ContactLabelT }
 
 function names(s: string): string[] | null {
-  const parts = s.split(/\s*(?:,|&|\+|\band\b)\s*/i).map((x) => x.trim()).filter(Boolean);
+  const parts = s.split(new RegExp(String.raw`\s*(?:,|\+|(?:&|\band\b)(?!\s*${FIRM}))\s*`, 'i')).map((x) => x.trim()).filter(Boolean);
   if (parts.length === 0) return null;
   for (const p of parts) {
     const words = p.split(/\s+/);
-    if (words.length > 4 || !words.every((w) => WORD.test(w.replace(/\.$/, '')))) return null;
+    if (words.length > 4 || !words.every((w) => w === '&' || WORD.test(w.replace(/\.$/, '')))) return null;
     if (words.some((w) => NOT_NAME.has(w.toLowerCase()))) return null;
   }
   return parts;
 }
 
 /** "designer", "team", "team designer", "sister" → a label and/or role; null when it isn't one. */
-function describe(desc: string): { label: ContactLabelT | null; role?: string } | null {
+function describe(desc: string, maxWords = 3): { label: ContactLabelT | null; role?: string } | null {
   const words = desc.trim().split(/\s+/).filter((w) => w && !/^members?$/i.test(w));
-  if (words.length === 0 || words.length > 3 || !words.every((w) => WORD.test(w))) return null;
+  if (words.length === 0 || words.length > maxWords || !words.every((w) => WORD.test(w))) return null;
   const lower = words.map((w) => w.toLowerCase());
   if (lower.some((w) => NOT_ROLE.has(w))) return null;
   const isLabel = lower.map((w) => LABEL_WORDS[w] ?? null);
@@ -72,22 +85,30 @@ function labelOnly(desc: string): ContactLabelT | null {
 const POSSESSIVE = /^(.+?)\s+(?:mana|maa|naa|hamara|hamari|hamare|mera|meri|mere|apna|apni|en|enga|engal|namma)\s+(.+?)(?:\s+(?:hai|hain|undi))?$/i;
 
 function clause(text: string): Entry[] | null {
-  const s = text.trim().replace(FILLER, '').replace(/[.!]+$/, '').replace(/\s+(?:pls|plz|please)$/i, '').trim();
+  let s = text.trim().replace(FILLER, '').replace(/[.!]+$/, '').replace(/\s+(?:pls|plz|please)$/i, '').trim();
+  for (let prev = ''; prev !== s;) { prev = s; s = s.replace(TRAILING, ''); }
   let who: string | undefined;
   let d: { label: ContactLabelT | null; role?: string } | null = null;
   let m: RegExpExecArray | null;
-  if ((m = /^(?:tag|mark|label|save|add|put|set)\s+(.+?)\s+(?:as|in|into|to|under)\s+(?:(?:my|our|the|a|an)\s+)*(.+)$/i.exec(s))) {
+  if ((m = /^(?:tag|mark|label|save|add|put|set)\s+(.+?)\s+(as|in|into|to|under)\s+(?:(?:my|our|the|a|an)\s+)*(.+)$/i.exec(s))) {
     who = m[1];
-    d = describe(m[2]!);
+    // "tag X as designer" names a role; "put X in the team" only a label ("add Ravi to the group" is neither).
+    if (m[2]!.toLowerCase() === 'as') d = describe(m[3]!);
+    else { const l = labelOnly(m[3]!); d = l ? { label: l } : null; }
   } else if ((m = /^(.+?)\s+(?:does|do|handles|handle|manages|manage|looks after|look after|takes care of)\s+(?:(?:my|our|the|all)\s+)*(.+)$/i.exec(s))) {
     who = m[1];
-    const r = describe(m[2]!);
+    const r = describe(m[2]!, 2);
     d = r && r.label === null ? r : null;
   } else if ((m = /^(.+?)(?:\s+(?:is|are)\s+|['’]s\s+)(.+)$/i.exec(s))) {
     who = m[1];
     const rest = m[2]!;
     const det = /^(?:(?:my|our|a|an)\s+)+/i.exec(rest);
-    if (det) d = describe(rest.slice(det[0].length));
+    if (det) {
+      d = describe(rest.slice(det[0].length));
+      // "is a/an X" reads X only as a label or a known role ("Ravi is a liar" is not one).
+      const article = !/\b(?:my|our)\b/i.test(det[0]);
+      if (article && d?.role && !KNOWN_ROLES.has(d.role.split(' ').at(-1)!.toLowerCase())) d = null;
+    }
     else { const l = labelOnly(rest); d = l ? { label: l } : null; }
   } else if ((m = POSSESSIVE.exec(s))) {
     who = m[1];

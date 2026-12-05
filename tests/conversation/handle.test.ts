@@ -1004,6 +1004,18 @@ describe('assigning people by name', () => {
     expect(s.profile.people).toEqual([{ name: 'Ravi Kumar', phone: '+911', lid: '55@lid', label: 'team' }]);
   });
 
+  it('the setting path keeps the model\'s name whole when the words don\'t parse', async () => {
+    const s = setup();
+    upsertContacts(s.db, [{ id: '920@s.whatsapp.net', phoneJid: '920@s.whatsapp.net', lid: null, savedName: 'Sharma & Sons', pushName: null },
+      { id: '921@s.whatsapp.net', phoneJid: '921@s.whatsapp.net', lid: null, savedName: 'Sons Bakery', pushName: null }], NOW);
+    s.llm.queueJson({ kind: 'setting' });
+    s.llm.queueJson({ type: 'tag', name: 'Sharma & Sons', phone: '', label: 'client' });
+    const r = await s.say('sharma & sons ko client mein daalo');
+    expect(r).toContain('• Sharma & Sons (+920) — client');
+    expect(r).not.toContain('Which');
+    expect(s.profile.people.map((p) => p.name)).toEqual(['Sharma & Sons']);
+  });
+
   it('answering "2" to "Which Ravi?" tags that contact', async () => {
     const s = setup();
     upsertContacts(s.db, [

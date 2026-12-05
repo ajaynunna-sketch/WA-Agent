@@ -117,6 +117,11 @@ describe('linkPeople', () => {
     expect(out.people[2].phone).toBe('+5');
     expect(profile.people[0].phone).toBe('');
   });
+  it('a push name is not an exact match', () => {
+    const db = dbWith(c({ id: jid('1'), pushName: 'Ravi' }), c({ id: jid('2'), savedName: 'Ravi Kumar' }));
+    const { linked } = linkPeople(db, ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '', label: 'team' }] }), NOW);
+    expect(linked).toEqual([]);
+  });
   it('prefers a single exact match over several partial ones', () => {
     const db = dbWith(c({ id: jid('1'), savedName: 'Ravi' }), c({ id: jid('2'), savedName: 'Ravi Kumar' }));
     const { linked } = linkPeople(db, ProfileSchema.parse({ people: [{ name: 'ravi', phone: '', label: 'team' }] }), NOW);

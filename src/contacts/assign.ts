@@ -80,7 +80,8 @@ export function assignPeople(deps: Deps, a: Assignment): string {
     const asPick = (c: Candidate): Pick => ({ c, label, ...(p.role ? { role: p.role } : {}) });
     const cands = findContacts(deps.db, p.name, deps.now, MAX_OPTIONS).filter((c) => c.phone || c.lid);
     const q = normName(p.name);
-    const exact = cands.filter((c) => [c.savedName, c.pushName].some((n) => n && normName(n) === q));
+    // Only a saved name counts as exact, and only for a full name: "Ravi" with several matches is always asked.
+    const exact = q.includes(' ') ? cands.filter((c) => c.savedName && normName(c.savedName) === q) : [];
     const one = cands.length === 1 ? cands[0] : exact.length === 1 ? exact[0] : undefined;
     if (one) { if (!picks.some((x) => keyOf(x.c) === keyOf(one))) picks.push(asPick(one)); }
     else if (cands.length) ambiguous.push({ name: p.name, picks: cands.map(asPick) });

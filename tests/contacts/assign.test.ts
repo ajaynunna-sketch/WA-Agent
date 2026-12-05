@@ -49,6 +49,27 @@ describe('parseAssignment', () => {
       people: [{ name: 'Ravi', role: 'designer' }, { name: 'Lakshmi', role: 'sister' }], label: null,
     });
   });
+  it('trailing adverbs are not part of the role', () => {
+    expect(parseAssignment('Ravi is our customer now')).toEqual({ people: [{ name: 'Ravi' }], label: 'client' });
+    expect(parseAssignment('Ravi is my designer from today')).toEqual({ people: [{ name: 'Ravi', role: 'designer' }], label: 'team' });
+  });
+  it('"does X" takes a short role only', () => {
+    expect(parseAssignment('Ravi does the payments late')).toBeNull();
+    expect(parseAssignment('Ravi does accounts')).toEqual({ people: [{ name: 'Ravi', role: 'accounts' }], label: 'team' });
+    expect(parseAssignment('Ravi does our designs')).toEqual({ people: [{ name: 'Ravi', role: 'designs' }], label: 'team' });
+  });
+  it('company names are not split', () => {
+    expect(parseAssignment('Sharma and co is a client')).toEqual({ people: [{ name: 'Sharma and co' }], label: 'client' });
+    expect(parseAssignment('Sharma & Sons is a client')).toEqual({ people: [{ name: 'Sharma & Sons' }], label: 'client' });
+  });
+  it('junk is not a role', () => {
+    expect(parseAssignment('add Ravi to the group')).toBeNull();
+    expect(parseAssignment('Ravi is a liar')).toBeNull();
+    expect(parseAssignment('Ravi is my priority')).toBeNull();
+    expect(parseAssignment('Ravi is a pain')).toBeNull();
+    expect(parseAssignment('Ravi is a designer')).toEqual({ people: [{ name: 'Ravi', role: 'designer' }], label: 'team' });
+    expect(parseAssignment('put Ravi in the team')).toEqual({ people: [{ name: 'Ravi' }], label: 'team' });
+  });
   it('questions and numbered items are not assignments', () => {
     expect(parseAssignment('is anyone asking for an appointment')).toBeNull();
     expect(parseAssignment('2 is a lead')).toBeNull();
@@ -112,6 +133,19 @@ describe('assignPeople', () => {
     if (second.t !== 'tag_contact') throw new Error('unexpected');
     expect(tagContact(s.deps, second)).toContain('Ravi Supplier (+912) — team');
     expect(s.profile.people).toEqual([{ name: 'Ravi Supplier', phone: '+912', label: 'team' }]);
+  });
+
+  it('a push name is never an exact match', () => {
+    const s = setup([c({ id: jid('911'), phoneJid: jid('911'), savedName: 'Ravi Kumar', pushName: 'Ravi' }), RAVI_S]);
+    expect(assignPeople(s.deps, { people: [{ name: 'Ravi' }], label: 'team' })).toMatch(/^Which Ravi\?/);
+    expect(s.profile.people).toEqual([]);
+  });
+
+  it('a one-word name with several matches always asks, even with an exact saved name', () => {
+    const s = setup([c({ id: jid('918'), phoneJid: jid('918'), savedName: 'Ravi' }), RAVI_K]);
+    expect(assignPeople(s.deps, { people: [{ name: 'Ravi' }], label: 'team' })).toMatch(/^Which Ravi\?/);
+    expect(s.profile.people).toEqual([]);
+    expect(assignPeople(s.deps, { people: [{ name: 'Ravi Kumar' }], label: 'team' })).toContain('• Ravi Kumar (+911) — team');
   });
 
   it('an exact name among several matches is picked', () => {

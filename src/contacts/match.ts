@@ -124,7 +124,8 @@ export function linkPeople(db: Db, profile: Profile, now: number): { profile: Pr
   const out = profile.people.map((p) => {
     if (p.phone || p.lid) return p;
     const all = scored(db, p.name, now);
-    const exact = all.filter((x) => x.s === 3);
+    const q = normName(p.name);
+    const exact = all.filter((x) => x.p.savedName && normName(x.p.savedName) === q);
     const pick = exact.length === 1 ? exact[0] : all.length === 1 ? all[0] : null;
     if (!pick || (!pick.p.phone && !pick.p.lid)) return p;
     const to = strip(pick.p);
