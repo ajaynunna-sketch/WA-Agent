@@ -44,6 +44,15 @@ describe('pipeline contacts', () => {
   });
 });
 
+describe('pipeline group sender names', () => {
+  it('stores the push name of a group participant, nothing for the group id', async () => {
+    const { db, p, llm } = setup();
+    llm.queueJson({ results: [] });
+    await p.handle(ev(fresh({ id: 'gp1', chatId: GROUP, chatType: 'group', senderJid: '912@s.whatsapp.net', senderName: 'Suresh' })));
+    expect(listContactRows(db).map((r) => [r.id, r.pushName])).toEqual([['912@s.whatsapp.net', 'Suresh']]);
+  });
+});
+
 describe('pipeline', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });

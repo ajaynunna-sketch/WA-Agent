@@ -93,7 +93,7 @@ export function createPipeline(deps: PipelineDeps): {
   async function handleMessage(m: NormalizedMessage): Promise<void> {
     upsertChat(db, { id: m.chatId, type: m.chatType, name: m.chatName, phoneJid: m.chatPhoneJid ?? null });
     if (!upsertMessage(db, m)) return; // duplicate
-    if (!m.fromMe && m.senderName && m.chatType !== 'group' && m.senderJid) {
+    if (!m.fromMe && m.senderName && m.senderJid) {
       upsertContacts(db, [{ id: m.senderJid, phoneJid: null, lid: null, savedName: null, pushName: m.senderName }], now());
     }
     const r = route(m);
