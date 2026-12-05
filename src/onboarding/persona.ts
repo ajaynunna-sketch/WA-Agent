@@ -217,7 +217,7 @@ const NOT_TOLD = 'not told yet';
 export function personaSummary(p: Profile): string {
   const listOf = (label: string): string => {
     const xs = p.people.filter((x) => x.label === label);
-    return xs.length ? xs.map((x) => `${x.name} (${x.phone || 'number missing'})`).join(', ') : 'none yet';
+    return xs.length ? xs.map((x) => (x.phone ? `${x.name} (${x.phone})` : x.name)).join(', ') : 'none yet';
   };
   const missing: string[] = [];
   if (!p.about) missing.push('what you do');
@@ -241,7 +241,7 @@ export function personaSummary(p: Profile): string {
   ];
   const asks: string[] = [];
   if (missing.length) asks.push(`I'm still missing ${joinAnd(missing)} — tell me if you'd like to add them.`);
-  if (noNumber.length) asks.push(`If you send the numbers for ${joinAnd(noNumber)}, I'll recognise their chats.`);
+  if (noNumber.length) asks.push(`${joinAnd(noNumber)}: I'll match these to your contacts in a moment.`);
   return [lines.join('\n'), ...asks, SUMMARY_END].join('\n\n');
 }
 

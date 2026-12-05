@@ -127,6 +127,11 @@ export function untrackGroup(p: Profile, jid: string): Profile {
 
 const digits = (s: string): string => s.replace(/\D/g, '');
 
+/** "Ravi (designer)", or just "Ravi" when no role is known. */
+export function displayName(l: { name: string; role?: string }): string {
+  return l.role ? `${l.name} (${l.role})` : l.name;
+}
+
 export function labelFor(p: Profile, jidOrPhone: string): { name: string; label: string; role?: string } | null {
   if (jidOrPhone.endsWith('@g.us')) {
     const g = p.trackedGroups.find((x) => x.jid === jidOrPhone);

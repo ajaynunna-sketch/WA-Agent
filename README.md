@@ -252,6 +252,7 @@ What the person sees on first start:
 1. A short message: "Here's how I understand you", with a summary.
 2. They reply "looks good", or tell the assistant what to change.
 3. The assistant lists their groups. They pick which ones to track and for which client.
+4. The assistant lists the people they chat with most ("Who's who"). They reply like `1 and 3 are team, 1 designer; 2 is a client`, or `skip`. Names in the persona without a number are matched to the phone's contacts a few minutes after linking.
 
 If there is no `persona.md` (or you wrote nothing after the `-->` line), the assistant asks them to describe themselves in their first message. Then it follows the same steps.
 
@@ -319,6 +320,7 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 - `list my groups`, then `track group 3 for Sharma` (or `track group 3 for Sharma, website`)
 - `stop tracking 3`, `mute 5` / `unmute 5`
 - `end trial` turns off trial mode (digests say "Trial digest" until you do)
+- `Ravi and Suresh are my team, Ravi is my designer`, or `who's who` to tag people by number. See *Team, clients and roles by name*.
 
 **Undo and help**
 
@@ -326,6 +328,33 @@ Digests have sections such as *Waiting on you*, *New leads*, *Replies you were e
 - `yes` / `no` answers a question. A question expires after 10 minutes.
 - `help` shows what you can say.
 - `thanks`, `ok` or 👍 needs no answer, so it sends none.
+
+## Team, clients and roles by name
+
+You do not need to type phone numbers. The assistant learns the names saved in your phone's contacts, and the WhatsApp names people use. This happens by itself. Saved names arrive a few minutes after you link WhatsApp. Until then, "who's who" says: `I haven't seen any contact names yet — they arrive a few minutes after linking. Say "who's who" later.`
+
+Send these in "Message yourself":
+
+- `Ravi and Suresh are my team`
+- `Ravi is my designer` (a role with no label counts as team; family words like `sister` or `amma` count as family)
+- `Sharma is a client`
+- `Priya, Kiran and Anil are team`
+
+It answers with `Tagged:`, one line per person with their saved name and number, and `Say "undo" to take it back.` One message is one undo, even when it tags several people.
+
+**"Which Ravi?"** If a name matches more than one contact, it lists them (up to 5, best match first) and asks `Which Ravi?`. Reply with the number. If a name matches nobody, it says it could not find them in your contacts and asks for the number. It never makes up a number.
+
+**Who's who.** Say `who's who` to see the people you chatted with most in the last 30 days (up to 20), numbered. People you already tagged show their tag, like `— team, designer`. Reply like this:
+
+```
+1 and 3 are team, 1 designer, 3 SEO; 2 is a client; 4 family
+```
+
+Or say `skip`. The list is also the last step of first-time setup, after the groups.
+
+**Where roles show.** Digests and answers name the person with their role, for example `Ravi (designer)`. "What did Ravi say" also finds his chat when WhatsApp hides his number.
+
+**Undo.** `undo` takes back the last tagging, whether you did it by name or from the who's who list.
 
 ## Check how well it understands you
 
@@ -545,6 +574,7 @@ ollama list
   You should see the three models. (On a VPS: `docker compose exec ollama ollama list`.) A test message through the AI connector returns text, for example a reply to "digest" or a question.
 - [ ] Added yourself with `bash scripts/new-person.sh owner Asia/Kolkata`, started `agent-owner`, saw the QR code and linked it.
 - [ ] The summary ("Here's how I understand you") arrived in "Message yourself". If you wrote a `persona.md`, it matches that file. You said "looks good" and tracked at least 2 client groups.
+- [ ] A few minutes after linking, "who's who" lists your contacts by name. You sent `1 is a client` (or a name such as `Ravi is my designer`), got `Tagged:`, and `undo` took it back.
 - [ ] A test contact sent "Can you share the SEO report?" in a tracked group. Within about 3 minutes, "digest" lists it under *Waiting on you*.
 - [ ] You replied to it from your phone. The next "digest" no longer lists it.
 - [ ] The digest items have numbers. You sent one number (like `2`) and got that item. You sent `1 is done` and it closed.

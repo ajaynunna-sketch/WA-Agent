@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Db } from '../db/schema.js';
 import type { ItemKind, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
-import { labelFor } from '../profile/profile.js';
+import { displayName, labelFor } from '../profile/profile.js';
 import { chatPhoneJid, getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
 import { searchMessages } from '../search/search.js';
 import { buildAnswerPrompt, buildAskIntentPrompt, type AskSource } from '../llm/prompts.js';
@@ -73,15 +73,16 @@ function nameMatcher(q: string): { exact: (c: string) => boolean; loose: (c: str
 
 interface Entity { name: string; ids: Set<string> }
 
-function personIds(db: Db, phone: string): string[] {
+function personIds(db: Db, phone: string, lid?: string): string[] {
+  const lidIds = lid ? [lid] : [];
   const d = digitsOf(phone);
-  if (!d) return [];
+  if (!d) return lidIds;
   // Chats keyed by LID match through their stored phone JID.
   const matches = (pd: string): boolean => (d.length === 10 ? pd.endsWith(d) : pd === d);
   const chats = listChats(db).filter((c) => c.type === 'individual')
     .filter((c) => matches(jidDigits(chatPhoneJid(c, c.id) ?? '')))
     .map((c) => c.id);
-  return d.length === 10 ? chats : [...new Set([`${d}@s.whatsapp.net`, ...chats])];
+  return [...new Set([...(d.length === 10 ? [] : [`${d}@s.whatsapp.net`]), ...chats, ...lidIds])];
 }
 
 export type ClientResolution = { ids: string[] } | { ambiguous: string[]; ids: string[] };
@@ -106,7 +107,7 @@ export function resolveClient(db: Db, profile: Profile, clientName: string): Cli
   };
   let found = pick(entities([
     ...profile.trackedGroups.map((g) => ({ name: g.client, ids: [g.jid] })),
-    ...profile.people.map((p) => ({ name: p.name, ids: personIds(db, p.phone) })),
+    ...profile.people.map((p) => ({ name: p.name, ids: personIds(db, p.phone, p.lid) })),
   ]));
   if (found.length === 0) {
     found = pick(entities(listChats(db).filter((c) => c.name).map((c) => ({ name: c.name!, ids: [c.id] }))));
@@ -120,7 +121,8 @@ export function chatIdsForClient(db: Db, profile: Profile, clientName: string): 
 }
 
 export function senderOf(m: NormalizedMessage, profile: Profile): string {
-  return labelFor(profile, m.senderJid)?.name ?? m.senderName
+  const l = labelFor(profile, m.senderJid);
+  return (l ? displayName(l) : undefined) ?? m.senderName
     ?? (m.fromMe ? 'You' : m.senderJid.endsWith('@lid') ? 'unknown' : jidDigits(m.senderJid) || m.senderJid);
 }
 

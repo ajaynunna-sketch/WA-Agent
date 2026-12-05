@@ -81,9 +81,12 @@ describe('persona onboarding', () => {
     expect(msg).toContain('Forwards and good-morning messages');
     expect(msg).toContain('09:00 and 19:00');
     expect(msg).toContain('short');
-    expect(msg).toMatch(/Gupta Sweets \(number missing\)/);
+    expect(msg).toMatch(/Clients: .*Gupta Sweets(,|$|\n)/m);
+    expect(msg).not.toContain('number missing');
+    expect(msg).not.toContain('send the numbers');
+    expect(msg).toContain("I'll match these to your contacts in a moment");
     expect(msg).toMatch(/Sharma Traders \(\+919000000001\)/);
-    expect(msg).toMatch(/Ravi \(number missing\)/);
+    expect(msg).toMatch(/Team: Ravi\n/);
     expect(msg.trim().endsWith("Tell me anything to change, or say 'looks good'.")).toBe(true);
     expect(isSentByAgent(s.db, 'sent-1')).toBe(true);
 

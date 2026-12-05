@@ -35,6 +35,16 @@ function msg(db: ReturnType<typeof openDb>, p: Partial<NormalizedMessage>) {
 }
 const period = { start: NOW - DAY, end: NOW };
 
+describe('buildDigest roles', () => {
+  it('labels a tagged sender with their role', async () => {
+    const { db, llm, profile } = setup({ people: [{ name: 'Ravi', phone: '+91 90000 00001', label: 'team', role: 'designer' }] });
+    msg(db, { chatId: OTHER, senderJid: OTHER, senderName: 'Random', text: 'random chatter', ts: NOW - H });
+    llm.queueText('digest');
+    await buildDigest({ db, llm, profile, now: NOW }, period);
+    expect(llm.calls[0]!.user).toContain('"sender":"Ravi (designer)"');
+  });
+});
+
 describe('buildDigest', () => {
   it('numbered lines continue across sections; sections in order with waiting-on-you oldest first', async () => {
     const { db, llm, profile } = setup();

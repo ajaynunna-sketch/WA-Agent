@@ -309,5 +309,20 @@
   {"text":"give me the list of my contacts to tag","expect":"whos_who","lang":"en","script":"latin"},
   {"text":"sab contacts ki list do","expect":"whos_who","lang":"hi","script":"latin"},
   {"text":"naa contacts list ivvu","expect":"whos_who","lang":"te","script":"latin"},
-  {"text":"en contacts list kudu","expect":"whos_who","lang":"ta","script":"latin"}
+  {"text":"en contacts list kudu","expect":"whos_who","lang":"ta","script":"latin"},
+  {"text":"ravi n suresh r in my crew","expect":"tag","lang":"en","script":"latin"},
+  {"text":"put anita under clients","expect":"tag","lang":"en","script":"latin"},
+  {"text":"kiran handles my ads","expect":"tag","lang":"en","script":"latin"},
+  {"text":"vikram is our developer","expect":"tag","lang":"en","script":"latin"},
+  {"text":"mark deepa as a vip pls","expect":"tag","lang":"en","script":"latin"},
+  {"text":"ravi aur suresh meri team mein hain","expect":"tag","lang":"hi","script":"latin"},
+  {"text":"sunil mera accountant hai","expect":"tag","lang":"hi","script":"latin"},
+  {"text":"ravi mana designer","expect":"tag","lang":"te","script":"latin"},
+  {"text":"suresh naa team lo vunnadu","expect":"tag","lang":"te","script":"latin"},
+  {"text":"karthik en client thaan","expect":"tag","lang":"ta","script":"latin"},
+  {"text":"priya namma family","expect":"tag","lang":"ta","script":"latin"},
+  {"text":"who all can i tag from my contacts","expect":"whos_who","lang":"en","script":"latin"},
+  {"text":"show names from my phone contacts","expect":"whos_who","lang":"en","script":"latin"},
+  {"text":"contacts mein se logon ko tag karna hai","expect":"whos_who","lang":"hi","script":"latin"},
+  {"text":"naa phone lo contacts tho tag cheyyali","expect":"whos_who","lang":"te","script":"latin"}
 ]

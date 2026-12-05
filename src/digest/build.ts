@@ -2,7 +2,7 @@ import type { Db } from '../db/schema.js';
 import { callKind, callerName, dedupeCalls } from '../conversation/calls.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
-import { labelFor } from '../profile/profile.js';
+import { displayName, labelFor } from '../profile/profile.js';
 import { chatPhoneJid, type DigestEntry, getChat, listChats, listCalls, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
@@ -77,7 +77,7 @@ export async function buildDigest(
     const client = g?.client ?? (c?.tracked ? c.client : null);
     if (client) return `${client} · ${g?.purpose ?? c?.purpose ?? 'tracked'} group`;
     const l = labelOf(id);
-    if (l) return l.name;
+    if (l) return displayName(l);
     return pointerParts(
       { id, type: c?.type ?? fallback?.chatType ?? 'individual', name: c?.name ?? fallback?.chatName ?? null, phoneJid: phoneOf(id) },
       0, profile.timezone,
@@ -159,7 +159,7 @@ export async function buildDigest(
   const elseLines: string[] = [];
   if (llmMsgs.length) {
     const lines = llmMsgs.map((m) => JSON.stringify({
-      chat: chatLabel(m.chatId, m), sender: labelFor(profile, m.senderJid)?.name ?? m.senderName ?? 'unknown',
+      chat: chatLabel(m.chatId, m), sender: displayName(labelFor(profile, m.senderJid) ?? { name: m.senderName ?? '' }) || 'unknown',
       time: formatWhen(m.ts, profile.timezone), text: m.text ?? m.mediaCaption ?? '',
       media: m.mediaType ?? undefined,
     }));

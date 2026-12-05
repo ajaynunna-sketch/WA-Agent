@@ -110,7 +110,7 @@ describe('intent-phrases fixture', () => {
 
   it('has the planned size and mix', () => {
     expect(phrases.length).toBeGreaterThanOrEqual(230);
-    expect(phrases.length).toBeLessThanOrEqual(320);
+    expect(phrases.length).toBeLessThanOrEqual(340);
     const share = (f: (p: EvalPhrase) => boolean) => phrases.filter(f).length / phrases.length;
     expect(share((p) => p.lang === 'en')).toBeGreaterThan(0.5);
     expect(share((p) => p.lang === 'hi')).toBeGreaterThan(0.15);

@@ -31,6 +31,29 @@ async function store(db: ReturnType<typeof openDb>, m: NormalizedMessage) {
 }
 const TS = Date.UTC(2026, 11, 3, 10, 12); // 3 Dec 15:42 IST
 
+describe('roles and LIDs', () => {
+  const RAVI_LID = '55555@lid';
+  const withRavi = () => {
+    const s = setup();
+    const profile = ProfileSchema.parse({ ...s.profile, people: [...s.profile.people, { name: 'Ravi', phone: '', lid: '55555@lid', label: 'team', role: 'designer' }] });
+    return { ...s, profile };
+  };
+  it('scopes "what did Ravi say" to his LID chat', async () => {
+    const { db, llm, profile } = withRavi();
+    await store(db, makeMsg({ id: 'r1', chatId: RAVI_LID, chatName: null, senderJid: RAVI_LID, text: 'logo draft ready', ts: TS }));
+    await store(db, makeMsg({ id: 'r2', chatId: '9199@s.whatsapp.net', chatName: 'Other', senderJid: '9199@s.whatsapp.net', senderName: 'Zed', text: 'logo draft pending', ts: TS }));
+    expect(resolveClient(db, profile, 'Ravi')).toEqual({ ids: [RAVI_LID] });
+  });
+  it('names the sender with the role in the sources', async () => {
+    const { db, llm, profile } = withRavi();
+    await store(db, makeMsg({ id: 'r1', chatId: RAVI_LID, chatName: null, senderJid: RAVI_LID, text: 'logo draft ready', ts: TS }));
+    llm.queueJson({ intent: 'search', client: 'Ravi', sinceDays: null, kinds: [] });
+    llm.queueText('Ready [1].');
+    const out = await answerQuestion({ db, llm, profile }, 'what did Ravi say about the logo?');
+    expect(out).toContain('Ravi (designer)');
+  });
+});
+
 describe('answerQuestion', () => {
   it('client question spans one-to-one and tracked groups', async () => {
     const { db, llm, profile } = setup();

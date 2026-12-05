@@ -14,7 +14,7 @@ export function renderProfileContext(p: Profile, opts: { forText?: string; maxEx
   const def = (s: string): string => (s ? q(s) : '(not set)');
   out.push(`Definitions:\n- Lead: ${def(d.lead)}\n- Urgent: ${def(d.urgent)}\n- Ignore: ${def(d.ignore)}`);
   if (p.people.length) {
-    out.push('People:\n' + p.people.map((x) => `- ${q(x.name)} (${x.label})${x.notes ? `: ${q(x.notes)}` : ''}`).join('\n'));
+    out.push('People:\n' + p.people.map((x) => `- ${q(x.name)} (${x.label}${x.role ? `, ${q(x.role)}` : ''})${x.notes ? `: ${q(x.notes)}` : ''}`).join('\n'));
   }
   if (p.trackedGroups.length) {
     out.push('Tracked groups:\n' + p.trackedGroups.map((g) => `- ${g.name} [client: ${g.client}] ${g.purpose}`).join('\n'));
