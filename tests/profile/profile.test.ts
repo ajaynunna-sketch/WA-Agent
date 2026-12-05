@@ -90,6 +90,11 @@ describe('profile', () => {
     const e = { id: 2, excerpt: 't', label: 'l', createdAt: 'x' };
     expect(() => ProfileSchema.parse({ examples: [e, e] })).toThrow(/duplicate examples id 2/);
   });
+  it('labelFor matches lid', () => {
+    const p = ProfileSchema.parse({ people: [{ name: 'Ravi', phone: '', label: 'team', lid: '55@lid', role: 'designer' }] });
+    expect(labelFor(p, '55@lid')).toEqual({ name: 'Ravi', label: 'team', role: 'designer' });
+    expect(labelFor(p, '66@lid')).toBeNull();
+  });
   it('labelFor ignores device suffix', () => {
     const p = { ...loadProfile(tmp()), people: [{ name: 'Asha', phone: '+91 98765-43210', label: 'vip' as const }] };
     expect(labelFor(p, '919876543210:12@s.whatsapp.net')?.label).toBe('vip');

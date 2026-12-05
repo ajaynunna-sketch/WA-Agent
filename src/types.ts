@@ -26,3 +26,8 @@ export interface WaPort {
   sendToSelf(text: string): Promise<string>;            // returns sent message id
   listGroups(): Promise<{ id: string; name: string }[]>;
 }
+
+/** A contact from the owner's address book (or a push name seen in chats). */
+export interface ContactInfo {
+  id: string; phoneJid: string | null; lid: string | null; savedName: string | null; pushName: string | null;
+}

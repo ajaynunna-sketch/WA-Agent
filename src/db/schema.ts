@@ -113,6 +113,18 @@ const MIGRATIONS: string[] = [
     created_at INTEGER NOT NULL
   );
   `,
+  `
+  CREATE TABLE contacts (
+    id TEXT PRIMARY KEY,
+    phone_jid TEXT,
+    lid TEXT,
+    saved_name TEXT,
+    push_name TEXT,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_contacts_phone ON contacts(phone_jid);
+  CREATE INDEX idx_contacts_lid ON contacts(lid);
+  `,
 ];
 
 export function openDb(path: string): Db {

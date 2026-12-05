@@ -1,5 +1,6 @@
 import type { Db } from './schema.js';
-import type { Item, ItemKind, NormalizedMessage } from '../types.js';
+import type { ContactInfo, Item, ItemKind, NormalizedMessage } from '../types.js';
+import { bareJid } from '../ingest/normalize.js';
 
 export type ClassifyStatus = 'none' | 'pending' | 'done' | 'skipped';
 
@@ -514,4 +515,49 @@ export function addIntentExample(db: Db, intent: string, text: string, at: numbe
 export function listIntentExamples(db: Db): IntentExample[] {
   const rows = db.prepare('SELECT id, intent, text, created_at FROM intent_examples ORDER BY created_at, id').all() as Row[];
   return rows.map((r) => ({ id: r.id, intent: r.intent, text: r.text, createdAt: r.created_at }));
+}
+
+export type ContactRow = ContactInfo & { updatedAt: number };
+
+const isStorableContactId = (id: string): boolean =>
+  id !== '' && !id.endsWith('@g.us') && !id.endsWith('@broadcast') && !id.endsWith('@newsletter');
+
+/** Merges contacts by id: only non-empty values overwrite, nothing is ever cleared. Groups/broadcast/newsletter are skipped. */
+export function upsertContacts(db: Db, rows: readonly ContactInfo[], at: number): void {
+  const stmt = db.prepare(
+    `INSERT INTO contacts (id, phone_jid, lid, saved_name, push_name, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       phone_jid = COALESCE(NULLIF(excluded.phone_jid, ''), phone_jid),
+       lid = COALESCE(NULLIF(excluded.lid, ''), lid),
+       saved_name = COALESCE(NULLIF(excluded.saved_name, ''), saved_name),
+       push_name = COALESCE(NULLIF(excluded.push_name, ''), push_name),
+       updated_at = excluded.updated_at`,
+  );
+  db.transaction(() => {
+    for (const r of rows) {
+      const id = r.id ? bareJid(r.id) : '';
+      if (!isStorableContactId(id)) continue;
+      stmt.run(id, r.phoneJid ? bareJid(r.phoneJid) : null, r.lid ? bareJid(r.lid) : null, r.savedName, r.pushName, at);
+    }
+  })();
+}
+
+export function listContactRows(db: Db): ContactRow[] {
+  const rows = db.prepare('SELECT id, phone_jid, lid, saved_name, push_name, updated_at FROM contacts ORDER BY id').all() as Row[];
+  return rows.map((r) => ({
+    id: r.id, phoneJid: r.phone_jid, lid: r.lid, savedName: r.saved_name, pushName: r.push_name, updatedAt: r.updated_at,
+  }));
+}
+
+/** Incoming (not fromMe) message counts since `since` (ms), per sender JID and per individual chat id. Groups never appear as ids. */
+export function contactActivity(db: Db, since: number): { id: string; count: number }[] {
+  // UNION (not ALL) so a message whose sender and chat are the same id counts once for it.
+  const rows = db.prepare(
+    `SELECT id, COUNT(*) AS count FROM (
+       SELECT id AS mid, sender_jid AS id FROM messages WHERE from_me = 0 AND ts >= ? AND sender_jid NOT LIKE '%@g.us'
+       UNION
+       SELECT id AS mid, chat_id AS id FROM messages WHERE from_me = 0 AND ts >= ? AND chat_id NOT LIKE '%@g.us'
+     ) GROUP BY id ORDER BY count DESC, id`,
+  ).all(since, since) as Row[];
+  return rows.map((r) => ({ id: r.id, count: r.count }));
 }

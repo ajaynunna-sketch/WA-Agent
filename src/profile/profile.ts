@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { z } from 'zod';
+import { bareJid } from '../ingest/normalize.js';
 
 export const MAX_TRACKED_GROUPS = 15;
 
@@ -21,6 +22,7 @@ const ProfileObject = z.object({
   personaStage: z.enum(['none', 'need_persona', 'confirm', 'groups', 'done']).default('none'),
   people: z.array(z.object({
     name: z.string(), phone: z.string(), label: ContactLabel, notes: z.string().optional(), source: Source,
+    lid: z.string().optional(), role: z.string().optional(),
   })).default([]),
   trackedGroups: z.array(z.object({
     jid: z.string(), name: z.string(), client: z.string(), purpose: z.string(),
@@ -124,11 +126,14 @@ export function untrackGroup(p: Profile, jid: string): Profile {
 
 const digits = (s: string): string => s.replace(/\D/g, '');
 
-export function labelFor(p: Profile, jidOrPhone: string): { name: string; label: string } | null {
+export function labelFor(p: Profile, jidOrPhone: string): { name: string; label: string; role?: string } | null {
   if (jidOrPhone.endsWith('@g.us')) {
     const g = p.trackedGroups.find((x) => x.jid === jidOrPhone);
     return g ? { name: g.name, label: 'client' } : null;
   }
+  const asPerson = (x: Profile['people'][number]) => ({ name: x.name, label: x.label, ...(x.role ? { role: x.role } : {}) });
+  const byLid = p.people.find((x) => x.lid !== undefined && x.lid !== '' && x.lid === bareJid(jidOrPhone));
+  if (byLid) return asPerson(byLid);
   if (jidOrPhone.endsWith('@lid')) return null; // a LID is not a phone number
   const d = digits(jidOrPhone.split('@')[0]!.replace(/:\d+$/, ''));
   if (!d) return null;
@@ -137,5 +142,5 @@ export function labelFor(p: Profile, jidOrPhone: string): { name: string; label:
     const pd = digits(x.phone);
     return pd !== '' && (pd === d || (pd.length >= 10 && d.endsWith(pd)));
   });
-  return person ? { name: person.name, label: person.label } : null;
+  return person ? asPerson(person) : null;
 }
