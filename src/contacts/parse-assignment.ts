@@ -15,7 +15,7 @@ export const FAMILY_ROLES: ReadonlySet<string> = new Set([
 /** The label a role implies: family for family words ("my sister"), team for anything else ("my designer"). */
 export const roleLabel = (role: string): ContactLabelT => (FAMILY_ROLES.has(role.toLowerCase()) ? 'family' : 'team');
 
-const LABEL_WORDS: Record<string, ContactLabelT> = {
+export const LABEL_WORDS: Readonly<Record<string, ContactLabelT>> = {
   client: 'client', clients: 'client', customer: 'client', customers: 'client',
   lead: 'lead', leads: 'lead', vip: 'vip', vips: 'vip',
   team: 'team', staff: 'team', employee: 'team', employees: 'team', family: 'family',

@@ -7,7 +7,7 @@ import type { Db } from '../db/schema.js';
 import type { ContactLabelT, Profile } from '../profile/profile.js';
 import { isPerson, tagPicks, type Pick } from './assign.js';
 import { candidateLine, linkPeople, topContacts, type Candidate } from './match.js';
-import { KNOWN_ROLES, labelAndRole, roleLabel } from './parse-assignment.js';
+import { KNOWN_ROLES, LABEL_WORDS, labelAndRole, roleLabel } from './parse-assignment.js';
 
 type Deps = CommandDeps & { now: number };
 
@@ -33,6 +33,16 @@ const NUMBERS = /^#?\d{1,3}(?:\s+#?\d{1,3})*$/;
 /** "skip", "later", "not now". */
 export const isSkip = (text: string): boolean => SKIP.test(text.trim().replace(/[.!]+$/, '').replace(/\s+/g, ' '));
 
+/**
+ * Looks like an attempt to answer the list ("7 is a client", "2 is a liar"): is/are, a label word or a known role,
+ * and no digest-item word ("3 is done"). Anything else ("9am digest please", "2 days ago Sharma asked…") is not.
+ */
+function attemptedAssignment(text: string): boolean {
+  const words = text.toLowerCase().match(/[\p{L}]+/gu) ?? [];
+  if (words.some((w) => ITEM_WORDS.has(w))) return false;
+  return words.some((w) => w === 'is' || w === 'are' || Object.hasOwn(LABEL_WORDS, w) || KNOWN_ROLES.has(w));
+}
+
 const numbersIn = (s: string): number[] => s.split(/\s+/).map((x) => Number(x.replace('#', '')));
 
 /** One clause: "3 are team", "1 designer", "2 is a client", "5 is my sister". Null when it isn't one. */
@@ -47,11 +57,12 @@ function clause(part: string): { numbers: number[]; label: ContactLabelT | null;
   const d = labelAndRole(rest);
   if (!d) return null;
   if (d.role) {
-    const last = d.role.split(' ').at(-1)!.toLowerCase();
-    if (d.role.toLowerCase().split(' ').some((w) => ITEM_WORDS.has(w))) return null;
-    // "is a/an X" reads X only as a label or a known role ("2 is a liar" is not one); "2 is X" only as a label.
-    if (det && !/\b(?:my|our)\b/i.test(det[0]) && /\b(?:a|an)\b/i.test(det[0]) && !KNOWN_ROLES.has(last)) return null;
+    const words = d.role.toLowerCase().split(' ');
+    if (words.some((w) => ITEM_WORDS.has(w))) return null;
+    // "2 is X" names only a label. An open-ended role needs "my"/"our" ("1 is my site engineer"); otherwise ("1 designer",
+    // "2 is a designer") only known roles and family words count, so "2 days ago" or "1 paid" is not a role.
     if (verb && !det) return null;
+    if (!(det && /\b(?:my|our)\b/i.test(det[0])) && !words.every((w) => KNOWN_ROLES.has(w))) return null;
   }
   return { numbers: numbersIn(m[1]!), label: d.label, ...(d.role ? { role: d.role } : {}) };
 }
@@ -122,7 +133,7 @@ export function readWhoAnswer(deps: CommandDeps, text: string, now: number): { r
   const max = list.entries.length;
   const parsed = parseWhoAnswer(text, max);
   if (!parsed) {
-    if (!/^\s*#?\d/.test(text) || text.includes('?')) return null;
+    if (!/^\s*#?\d/.test(text) || text.includes('?') || !attemptedAssignment(text)) return null;
     const outside = (text.match(/\d+/g) ?? []).map(Number).some((n) => n < 1 || n > max);
     if (!outside) return { reply: WHO_UNREADABLE, tagged: false };
     const range = max === 1 ? 'The list has only one person, number 1.' : `The list goes from 1 to ${max}.`;

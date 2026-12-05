@@ -62,6 +62,18 @@ describe('parseWhoAnswer', () => {
       { numbers: [1, 2], label: 'client' }, { numbers: [5], label: null, role: 'sister' },
     ]);
   });
+  it('a bare "N words" reads only labels, known roles and family words', () => {
+    for (const t of ['2 days ago', '1 paid', '3 sent invoice', '2 days digest', '5 mins', '1 call him', '1 later', '4 seen', '2 is a site engineer']) {
+      expect(parseWhoAnswer(t, 5), t).toBeNull();
+    }
+    expect(parseWhoAnswer('1 designer', 5)).toEqual([{ numbers: [1], label: null, role: 'designer' }]);
+    expect(parseWhoAnswer('3 SEO', 5)).toEqual([{ numbers: [3], label: null, role: 'SEO' }]);
+    expect(parseWhoAnswer('4 family', 5)).toEqual([{ numbers: [4], label: 'family' }]);
+    expect(parseWhoAnswer('2 client', 5)).toEqual([{ numbers: [2], label: 'client' }]);
+    expect(parseWhoAnswer('5 sister', 5)).toEqual([{ numbers: [5], label: null, role: 'sister' }]);
+    expect(parseWhoAnswer('1 is my site engineer', 5)).toEqual([{ numbers: [1], label: null, role: 'site engineer' }]);
+  });
+
   it('is null for skip, questions, junk and numbers outside the list', () => {
     expect(parseWhoAnswer('skip', 5)).toBeNull();
     expect(parseWhoAnswer('what is 2', 5)).toBeNull();
@@ -160,6 +172,10 @@ describe('applyWhoAnswer', () => {
     showWhosWho(s.deps);
     expect(applyWhoAnswer(s.deps, '7 is a client', NOW)).toContain('1 to 2');
     expect(applyWhoAnswer(s.deps, '2 is a liar', NOW)).toContain(WHO_INSTRUCTION);
+    // Not an attempt at an answer: left to the normal pipeline.
+    for (const t of ['9am digest please', '2 days ago Sharma asked about the invoice', '3 is done', '1 paid']) {
+      expect(applyWhoAnswer(s.deps, t, NOW), t).toBeNull();
+    }
     expect(s.profile.people).toEqual([]);
   });
 });

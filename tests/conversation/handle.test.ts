@@ -1094,6 +1094,37 @@ describe("who's who", () => {
     expect(await s.say('1 is my designer')).toContain('• Ravi Kumar (+911) — team, designer');
   });
 
+  it('messages that are not answers fall through while the list is current', async () => {
+    const without = setup();
+    without.deps.intents = stubIntents({ '9am digest please': ['digest_times', 'act'] });
+    const expected = await without.say('9am digest please');
+
+    const s = setup();
+    contacts(s);
+    s.deps.intents = stubIntents({ '9am digest please': ['digest_times', 'act'] });
+    s.tick(1000);
+    await s.say("who's who");
+    const r = await s.say('9am digest please');
+    expect(r).toBe(expected);
+    expect(r).not.toContain('Reply like');
+
+    s.llm.queueJson({ kind: 'question' });
+    s.llm.queueJson({ intent: 'search', client: null, sinceDays: null, kinds: [] });
+    const q = await s.say('2 days ago Sharma asked about the invoice');
+    expect(q).not.toContain('Reply like');
+    expect(s.llm.calls.some((c) => c.system.includes("route a business owner's question"))).toBe(true);
+    expect(s.profile.people).toEqual([]);
+  });
+
+  it('a number past the end of the list gets "The list goes from 1 to N"', async () => {
+    const s = setup();
+    upsertContacts(s.db, [1, 2, 3, 4, 5].map((n) => ({ id: `91${n}@s.whatsapp.net`, phoneJid: null, lid: null, savedName: `P${n}`, pushName: null })), NOW);
+    for (const n of [1, 2, 3, 4, 5]) upsertMessage(s.db, makeMsg({ chatId: `91${n}@s.whatsapp.net`, senderJid: `91${n}@s.whatsapp.net`, ts: NOW - 60_000 }));
+    s.tick(1000);
+    await s.say("who's who");
+    expect(await s.say('7 is a client')).toContain('The list goes from 1 to 5');
+  });
+
   it('"skip" lets the list go', async () => {
     const s = setup();
     contacts(s);

@@ -363,7 +363,7 @@ export function createPersonaOnboarding(deps: InterviewDeps & { personaPath: str
   }
 
   async function pickGroups(answer: string): Promise<'continue' | 'done'> {
-    if (answer.trim().toLowerCase() === 'skip') return askPeople();
+    if (isSkip(answer)) return askPeople();
     const gs = groups ?? (groups = await listGroupsSorted(wa)) ?? [];
     try {
       const r = await llm.json({ ...buildOnboardingPrompt('groups', answer), schema: GroupsAnswer, priority: 'ask', size: 'small' });
