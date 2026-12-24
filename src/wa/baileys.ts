@@ -129,6 +129,9 @@ export async function resolveWaVersion(
   return undefined;
 }
 
+/** How long each linking QR code is shown before WhatsApp's next one replaces it. */
+export const QR_TIMEOUT_MS = 60_000;
+
 export function socketOptions(
   auth: AuthenticationState, logger: UserFacingSocketConfig['logger'], cache: SentMessageCache = new SentMessageCache(),
   version?: WaVersion,
@@ -139,6 +142,8 @@ export function socketOptions(
     logger,
     browser: Browsers.macOS('Desktop'),
     markOnlineOnConnect: false,
+    // Each QR code stays valid for a minute; the library's default replaces it every 20 seconds.
+    qrTimeout: QR_TIMEOUT_MS,
     syncFullHistory: false,
     generateHighQualityLinkPreview: false,
     getMessage: async (key) => cache.get(key.id),

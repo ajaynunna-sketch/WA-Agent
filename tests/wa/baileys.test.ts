@@ -135,6 +135,10 @@ describe('socketOptions', () => {
     expect(o.syncFullHistory).toBe(false);
     expect(o.browser?.[1]).toBe('Desktop');
   });
+
+  it('keeps every QR code on screen for a minute (not 20 seconds)', () => {
+    expect(socketOptions({} as never, {} as never).qrTimeout).toBe(60_000);
+  });
 });
 
 describe('resolveWaVersion (WhatsApp rejects outdated clients with 405)', () => {
