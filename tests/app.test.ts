@@ -128,7 +128,7 @@ describe('app', () => {
     expect(s.llm.calls.some((c) => c.kind !== 'embed' && c.user.includes('digest now'))).toBe(false);
     expect(s.llm.calls.some((c) => c.kind === 'embed' && c.user === 'digest now')).toBe(false);
     const understandCalls = s.llm.calls.filter((c) => c.kind === 'json' && c.user.includes('what do I owe people?'));
-    expect(understandCalls[0]!.user).toContain('1: "*911111111111* — Send keyword report by Friday');
+    expect(understandCalls[0]!.user).toContain('1: "*Asha* — Send keyword report by Friday');
 
     // a setting is parsed with the last agent message as context
     s.llm.queueJson({ kind: 'setting' });
