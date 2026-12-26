@@ -111,7 +111,7 @@ describe('app', () => {
     const digest = s.wa.sent.slice(before).join('\n');
     expect(digest).toContain('🧪 Trial digest');
     expect(digest).toContain('⏳ Still catching up on history.');
-    expect(s.wa.sent.at(-1)).toContain('📋 *OTHER REQUESTS* (1)\n1. *911111111111* — Send keyword report by Friday'); // the digest is the reply
+    expect(s.wa.sent.at(-1)).toContain('📋 *OTHER REQUESTS* (1)\n1. *Asha* — Send keyword report by Friday'); // the digest is the reply
 
     // a question
     s.llm.queueJson({ kind: 'question' });

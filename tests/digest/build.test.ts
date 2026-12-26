@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema } from '../../src/profile/profile.js';
-import { upsertMessage, upsertChat, setChatTracking, insertItem, markItemStale } from '../../src/db/repo.js';
+import { upsertMessage, upsertChat, setChatTracking, insertItem, markItemStale, upsertContacts } from '../../src/db/repo.js';
 import { buildDigest, splitForWhatsApp } from '../../src/digest/build.js';
 import { FakeLlm, makeMsg } from '../fakes.js';
 import type { NormalizedMessage } from '../../src/types.js';
@@ -34,6 +34,26 @@ function msg(db: ReturnType<typeof openDb>, p: Partial<NormalizedMessage>) {
   return m;
 }
 const period = { start: NOW - DAY, end: NOW };
+
+describe('buildDigest contact names', () => {
+  it('shows the contact name instead of a LID or a bare number', async () => {
+    const { db, llm, profile } = setup();
+    upsertChat(db, { id: '55@lid', type: 'individual', name: null });
+    upsertChat(db, { id: '916381239308@s.whatsapp.net', type: 'individual', name: null });
+    upsertChat(db, { id: '88@lid', type: 'individual', name: null });
+    upsertContacts(db, [{ id: '55@lid', phoneJid: null, lid: null, savedName: null, pushName: 'Priya' }], 1);
+    upsertContacts(db, [{ id: '916381239308@s.whatsapp.net', phoneJid: '916381239308@s.whatsapp.net', lid: null, savedName: 'Nurse Kavya', pushName: null }], 1);
+    for (const [chatId, summary] of [['55@lid', 'asks for appointment'], ['916381239308@s.whatsapp.net', 'payment query'], ['88@lid', 'needs a call']] as const) {
+      const m = msg(db, { chatId, senderJid: chatId, ts: NOW - H });
+      insertItem(db, { chatId, sourceMessageId: m.id, kind: 'request', summary, openedAt: m.ts });
+    }
+    const out = (await buildDigest({ db, llm, profile, now: NOW }, period)).chunks.join('\n');
+    expect(out).toContain('*Priya* — asks for appointment');
+    expect(out).toContain('*Nurse Kavya* — payment query');
+    expect(out).toContain('*Unknown contact* — needs a call');
+    expect(out).not.toContain('@lid');
+  });
+});
 
 describe('buildDigest LID-only people', () => {
   const ravi = { name: 'Ravi', phone: '', label: 'team', lid: '55@lid', role: 'designer' };

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema } from '../../src/profile/profile.js';
-import { upsertChat, upsertMessage } from '../../src/db/repo.js';
+import { upsertChat, upsertContacts, upsertMessage } from '../../src/db/repo.js';
 import { detectCallQuestion, missedCallsReply, dedupeCalls } from '../../src/conversation/calls.js';
 import { makeMsg } from '../fakes.js';
 
@@ -42,6 +42,14 @@ describe('missedCallsReply', () => {
     expect(r).toContain('Unknown contact');
     expect(r).not.toContain('@lid');
     expect(r).not.toContain('wa.me');
+  });
+
+  it('names a caller by the name saved in the phone', () => {
+    const db = openDb(':memory:');
+    upsertChat(db, { id: '77777@lid', type: 'individual', name: null });
+    upsertContacts(db, [{ id: '919000@s.whatsapp.net', phoneJid: '919000@s.whatsapp.net', lid: '77777@lid', savedName: 'Dr Rao', pushName: null }], 1);
+    upsertMessage(db, makeMsg({ id: 'L1', chatId: '77777@lid', senderJid: '77777@lid', text: '📞 Missed voice call', mediaType: 'call', ts: NOW - 3_600_000 }));
+    expect(missedCallsReply(db, profile, NOW, { sinceHours: 16, label: 'today' })).toContain('*Dr Rao*');
   });
 
   it('collapses duplicate records of the same call', () => {

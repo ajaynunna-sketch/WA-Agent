@@ -141,12 +141,34 @@ export function setChatTracking(db: Db, id: string, tracked: boolean, client?: s
   ).run(tracked ? 1 : 0, client ?? null, purpose ?? null, id);
 }
 
+/** Contacts rows that are the person behind any of `ids` (by id, phone JID or LID column). */
+const SAME_PERSON = (ids: string) => `(k.id IN (${ids}) OR k.phone_jid IN (${ids}) OR k.lid IN (${ids}))`;
+const contactCol = (col: 'saved_name' | 'push_name', ids: string): string =>
+  `(SELECT k.${col} FROM contacts k WHERE k.${col} IS NOT NULL AND ${SAME_PERSON(ids)} ORDER BY k.updated_at DESC LIMIT 1)`;
+/**
+ * A one-to-one chat's name: the name saved in the owner's phone, else the stored chat name, else the
+ * person's own WhatsApp name. Group names are the group subject, unchanged.
+ */
+const CHAT_SELECT = `SELECT c.id, c.type, c.tracked, c.client, c.purpose, c.label, c.phone_jid,
+  CASE WHEN c.type = 'individual'
+    THEN COALESCE(${contactCol('saved_name', 'c.id, c.phone_jid')}, c.name, ${contactCol('push_name', 'c.id, c.phone_jid')})
+    ELSE c.name END AS name
+  FROM chats c`;
+
 export function getChat(db: Db, id: string): Chat | undefined {
-  return db.prepare('SELECT * FROM chats WHERE id = ?').get(id) as Chat | undefined;
+  return db.prepare(`${CHAT_SELECT} WHERE c.id = ?`).get(id) as Chat | undefined;
 }
 
 export function listChats(db: Db): Chat[] {
-  return db.prepare('SELECT * FROM chats ORDER BY name').all() as Chat[];
+  return db.prepare(`${CHAT_SELECT} ORDER BY name`).all() as Chat[];
+}
+
+/** The name of the person behind a sender JID: saved in the owner's phone, else their own WhatsApp name. */
+export function contactName(db: Db, jid: string): string | null {
+  const id = bareJid(jid);
+  const row = db.prepare(`SELECT ${contactCol('saved_name', '?')} AS saved, ${contactCol('push_name', '?')} AS push`)
+    .get(id, id, id, id, id, id) as { saved: string | null; push: string | null };
+  return row.saved ?? row.push ?? null;
 }
 
 // ---------- embeddings ----------

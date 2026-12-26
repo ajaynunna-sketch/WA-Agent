@@ -21,7 +21,7 @@ function describeMessage(m: NormalizedMessage, deps: CommandDeps): string {
   const profile = deps.getProfile();
   const body = m.text ?? m.mediaCaption ?? '';
   const media = m.mediaType && m.mediaType !== 'call' ? `[${m.mediaType}${m.text || m.mediaCaption ? '' : ' — open the chat to view it'}]` : '';
-  return `${senderOf(m, profile)} · ${formatWhen(m.ts, profile.timezone)}\n${[body, media].filter(Boolean).join(' ') || '(no text)'}`;
+  return `${senderOf(m, profile, deps.db)} · ${formatWhen(m.ts, profile.timezone)}\n${[body, media].filter(Boolean).join(' ') || '(no text)'}`;
 }
 
 function showOne(deps: CommandDeps, r: Resolved): string {
@@ -32,7 +32,7 @@ function showOne(deps: CommandDeps, r: Resolved): string {
   const parts = [describeMessage(m, deps)];
   for (const a of messagesAfter(deps.db, m.chatId, m.ts, 3)) {
     const body = a.text ?? a.mediaCaption ?? (a.mediaType && a.mediaType !== 'call' ? `[${a.mediaType}]` : '');
-    parts.push(`  ↳ ${senderOf(a, profile)} · ${formatWhen(a.ts, profile.timezone)}: ${body}`);
+    parts.push(`  ↳ ${senderOf(a, profile, deps.db)} · ${formatWhen(a.ts, profile.timezone)}: ${body}`);
   }
   const c = getChat(deps.db, m.chatId);
   const chat = { id: m.chatId, type: m.chatType, name: m.chatName ?? c?.name ?? null, phoneJid: m.chatPhoneJid ?? chatPhoneJid(c, m.chatId) };

@@ -3,7 +3,7 @@ import { callKind, callerName, dedupeCalls } from '../conversation/calls.js';
 import type { Item, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { displayName, labelFor } from '../profile/profile.js';
-import { chatPhoneJid, type DigestEntry, getChat, listChats, listCalls, listItems, messagesBetween, type Chat } from '../db/repo.js';
+import { chatPhoneJid, contactName, type DigestEntry, getChat, listChats, listCalls, listItems, messagesBetween, type Chat } from '../db/repo.js';
 import { expireStale } from '../items/classify.js';
 import { formatWhen, pointerParts } from '../ask/answer.js';
 import { buildDigestPrompt } from '../llm/prompts.js';
@@ -159,7 +159,7 @@ export async function buildDigest(
   const elseLines: string[] = [];
   if (llmMsgs.length) {
     const lines = llmMsgs.map((m) => JSON.stringify({
-      chat: chatLabel(m.chatId, m), sender: displayName(labelFor(profile, m.senderJid) ?? { name: m.senderName ?? '' }) || 'unknown',
+      chat: chatLabel(m.chatId, m), sender: displayName(labelFor(profile, m.senderJid) ?? { name: contactName(db, m.senderJid) ?? m.senderName ?? '' }) || 'unknown',
       time: formatWhen(m.ts, profile.timezone), text: m.text ?? m.mediaCaption ?? '',
       media: m.mediaType ?? undefined,
     }));

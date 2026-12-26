@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { openDb } from '../../src/db/schema.js';
 import { ProfileSchema } from '../../src/profile/profile.js';
-import { upsertMessage, insertEmbedding, insertItem } from '../../src/db/repo.js';
+import { upsertMessage, insertEmbedding, insertItem, upsertChat, upsertContacts } from '../../src/db/repo.js';
 import { searchMessages } from '../../src/search/search.js';
 import { answerQuestion, chatPointer, buildNotFoundReply, isVagueAnswer } from '../../src/ask/answer.js';
 import { chatIdsForClient, resolveClient } from '../../src/ask/answer.js';
@@ -51,6 +51,26 @@ describe('roles and LIDs', () => {
     llm.queueText('Ready [1].');
     const out = await answerQuestion({ db, llm, profile }, 'what did Ravi say about the logo?');
     expect(out).toContain('Ravi (designer)');
+  });
+  it('names untagged people by their contact name, in questions and sources', async () => {
+    const { db, llm, profile } = setup();
+    const P = '77777@lid';
+    upsertChat(db, { id: P, type: 'individual', name: null });
+    upsertContacts(db, [{ id: P, phoneJid: null, lid: null, savedName: null, pushName: 'Priya' }], 1);
+    await store(db, makeMsg({ id: 'p1', chatId: P, chatName: null, senderJid: P, senderName: null, text: 'need appointment monday', ts: TS }));
+    expect(resolveClient(db, profile, 'Priya')).toEqual({ ids: [P] });
+    llm.queueJson({ intent: 'search', client: 'Priya', sinceDays: null, kinds: [] });
+    llm.queueText('She wants Monday [1].');
+    const out = await answerQuestion({ db, llm, profile }, 'what did Priya ask?');
+    expect(out).toContain('Priya');
+    expect(out).not.toContain('@lid');
+  });
+});
+
+describe('chatPointer fallbacks', () => {
+  it('a chat with no name shows Unknown contact for a LID, +number for a phone', () => {
+    expect(chatPointer({ id: '88@lid', type: 'individual', name: null }, TS, 'Asia/Kolkata')).toMatch(/^Unknown contact · /);
+    expect(chatPointer({ id: '916381239308@s.whatsapp.net', type: 'individual', name: null }, TS, 'Asia/Kolkata')).toMatch(/^\+916381239308 · /);
   });
 });
 

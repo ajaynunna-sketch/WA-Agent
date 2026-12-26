@@ -1,5 +1,5 @@
 import type { Db } from '../db/schema.js';
-import { getChat, listCalls } from '../db/repo.js';
+import { contactName, getChat, listCalls } from '../db/repo.js';
 import { labelFor, type Profile } from '../profile/profile.js';
 import { pointerParts } from '../ask/answer.js';
 import type { NormalizedMessage } from '../types.js';
@@ -94,7 +94,7 @@ export function missedCallsReply(db: Db, profile: Profile, now: number, q: CallQ
       { id: m.chatId, type: m.chatType, name: m.chatName ?? c?.name ?? null, phoneJid }, m.ts, profile.timezone,
     );
     const label = phoneJid || !m.senderJid.endsWith('@lid') ? labelFor(profile, phoneJid ?? m.senderJid)?.name : undefined;
-    const who = callerName(label ?? m.senderName ?? name);
+    const who = callerName(label ?? contactName(db, m.senderJid) ?? m.senderName ?? name);
     return `• *${who}* — ${callKind(m.text)} · ${when}${link ? ` · ${link}` : ''}`;
   });
   return [`📞 Missed calls ${q.label} (${calls.length}):`, ...lines].join('\n');

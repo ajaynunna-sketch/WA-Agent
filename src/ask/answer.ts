@@ -4,7 +4,7 @@ import type { Db } from '../db/schema.js';
 import type { ItemKind, LlmClient, NormalizedMessage } from '../types.js';
 import type { Profile } from '../profile/profile.js';
 import { displayName, labelFor } from '../profile/profile.js';
-import { chatPhoneJid, getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
+import { chatPhoneJid, contactName, getChat, getMessage, listChats, listItems, messagesAfter, recentMessages } from '../db/repo.js';
 import { searchMessages } from '../search/search.js';
 import { buildAnswerPrompt, buildAskIntentPrompt, type AskSource } from '../llm/prompts.js';
 
@@ -53,7 +53,7 @@ export function pointerParts(chat: PointerChat, ts: number, timezone: string) {
   const phone = chat.phoneJid ?? (chat.id.endsWith('@lid') ? null : chat.id);
   const d = phone ? jidDigits(phone) : '';
   return {
-    name: chat.name ?? (d || chat.id),
+    name: chat.name ?? (d ? `+${d}` : chat.type === 'group' ? 'Unnamed group' : 'Unknown contact'),
     when: formatWhen(ts, timezone),
     link: chat.type === 'individual' && d ? `https://wa.me/${d}` : '',
   };
@@ -120,9 +120,10 @@ export function chatIdsForClient(db: Db, profile: Profile, clientName: string): 
   return resolveClient(db, profile, clientName).ids;
 }
 
-export function senderOf(m: NormalizedMessage, profile: Profile): string {
+/** Who sent `m`: tagged name (with role), else the name saved in the owner's phone (with `db`), else their WhatsApp name. */
+export function senderOf(m: NormalizedMessage, profile: Profile, db?: Db): string {
   const l = labelFor(profile, m.senderJid);
-  return (l ? displayName(l) : undefined) ?? m.senderName
+  return (l ? displayName(l) : undefined) ?? (db && !m.fromMe ? contactName(db, m.senderJid) : null) ?? m.senderName
     ?? (m.fromMe ? 'You' : m.senderJid.endsWith('@lid') ? 'unknown' : jidDigits(m.senderJid) || m.senderJid);
 }
 
@@ -271,7 +272,7 @@ export async function answerQuestion(
     const chat = { id: m.chatId, type: m.chatType, name: m.chatName ?? c?.name ?? null, phoneJid: m.chatPhoneJid ?? c?.phone_jid ?? null };
     const { name, when, link } = pointerParts(chat, m.ts, profile.timezone);
     const media = m.mediaType && !m.text && !m.mediaCaption ? ` · sent a ${m.mediaType} — open chat` : '';
-    return { n: i + 1, name, when, link, sender: senderOf(m, profile), media, body: m.text ?? m.mediaCaption ?? '' };
+    return { n: i + 1, name, when, link, sender: senderOf(m, profile, db), media, body: m.text ?? m.mediaCaption ?? '' };
   });
   const srcs: AskSource[] = lines.map((l, i) => ({
     n: l.n,
